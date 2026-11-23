@@ -357,7 +357,7 @@ impl Window {
             }
             WindowEvent::Scroll(x, y, modifiers) => {
                 // Use Point unit since kiss3d's scroll values are already scaled
-                // (native multiplies LineDelta by 10, WASM applies various scales)
+                // (native multiplies LineDelta by 10; the web's are CSS pixels)
                 self.egui_context
                     .raw_input
                     .events

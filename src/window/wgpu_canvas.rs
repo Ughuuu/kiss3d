@@ -297,6 +297,11 @@ thread_local! {
 #[cfg(any(target_os = "android", test))]
 const ANDROID_HEIGHTS: usize = 4;
 
+/// How far a browser's line of wheel scrolling (`DOM_DELTA_LINE`, Firefox's
+/// mouse wheel) moves, in CSS pixels: its default line height.
+#[cfg(target_arch = "wasm32")]
+const WEB_LINE_PIXELS: f64 = 16.0;
+
 #[cfg(any(target_os = "android", test))]
 fn android_keyboard(height: i32, covered: i32) -> f32 {
     let asked = KEYBOARD_ASKED.with(Cell::get);
@@ -998,14 +1003,18 @@ impl WgpuCanvas {
                         Closure::<dyn FnMut(_)>::new(move |event: web_sys::WheelEvent| {
                             // Prevent default scrolling behavior
                             event.prevent_default();
-                            // Scale based on delta mode to match native behavior:
-                            // Browsers report much larger pixel deltas than native platforms,
-                            // so we normalize them to produce similar scroll behavior.
+                            // In CSS pixels, which are the page's points: a
+                            // trackpad's and a wheel's steps move the canvas as
+                            // far as they would move the page around it. A line
+                            // is a browser's line height, a page the window's.
                             // 0 = DOM_DELTA_PIXEL, 1 = DOM_DELTA_LINE, 2 = DOM_DELTA_PAGE
                             let scale = match event.delta_mode() {
-                                0 => 0.1,  // Pixel mode - scale down (browsers report ~100px per tick)
-                                1 => 1.0,  // Line mode - use as-is (browsers report ~1-3 lines)
-                                _ => 10.0, // Page mode - scale up slightly
+                                0 => 1.0,
+                                1 => WEB_LINE_PIXELS,
+                                _ => web_sys::window()
+                                    .and_then(|window| window.inner_height().ok())
+                                    .and_then(|height| height.as_f64())
+                                    .unwrap_or(WEB_LINE_PIXELS * 20.0),
                             };
                             let dx = event.delta_x() * scale;
                             let dy = -event.delta_y() * scale; // Invert for natural scrolling
