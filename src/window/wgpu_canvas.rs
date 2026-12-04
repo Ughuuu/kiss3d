@@ -1357,10 +1357,50 @@ impl WgpuCanvas {
             return;
         }
         self.surface_config.present_mode = present_mode;
-        if let Some(surface) = &self.surface {
-            let ctxt = Context::get();
+        self.configure_surface();
+    }
+
+    /// Configures the surface with `surface_config`. A window the system has
+    /// already taken (Android, between the surface's loss and the
+    /// `Suspended` that says so) fails validation, which wgpu treats as fatal
+    /// outside a scope: here the failure drops the surface instead, and
+    /// `Resumed` builds a new one. Whether a surface is left.
+    fn configure_surface(&mut self) -> bool {
+        let Some(surface) = &self.surface else {
+            return false;
+        };
+        let ctxt = Context::get();
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let scope = ctxt.device.push_error_scope(wgpu::ErrorFilter::Validation);
             surface.configure(&ctxt.device, &self.surface_config);
+            if let Some(error) = crate::pollster::block_on(scope.pop()) {
+                log::warn!("the surface could not be configured, dropped until resumed: {error}");
+                self.surface = None;
+                return false;
+            }
         }
+        #[cfg(target_arch = "wasm32")]
+        surface.configure(&ctxt.device, &self.surface_config);
+        true
+    }
+
+    /// Builds the surface anew on the window, as `Resumed` does. Android only:
+    /// the native window, and every surface on it, lives between `Resumed`
+    /// and `Suspended`. Whether a surface is left.
+    #[cfg(target_os = "android")]
+    fn restore_surface(&mut self) -> bool {
+        let Some(window) = &self.window else {
+            return false;
+        };
+        match Context::get().instance.create_surface(window.clone()) {
+            Ok(surface) => self.surface = Some(surface),
+            Err(error) => {
+                log::warn!("the surface could not be made, waiting to be resumed: {error}");
+                return false;
+            }
+        }
+        self.configure_surface()
     }
 
     /// Brings the surface to the size the window has now, read from the
@@ -1390,9 +1430,7 @@ impl WgpuCanvas {
         let ctxt = Context::get();
         self.surface_config.width = width;
         self.surface_config.height = height;
-        if let Some(surface) = &self.surface {
-            surface.configure(&ctxt.device, &self.surface_config);
-        }
+        self.configure_surface();
 
         let (depth_texture, depth_view) = Self::create_depth_texture(
             &ctxt.device,
@@ -1740,15 +1778,7 @@ impl WgpuCanvas {
                         }
                         LifecycleEvent::Resumed => {
                             if self.surface.is_none() {
-                                if let Some(window) = &self.window {
-                                    let ctxt = Context::get();
-                                    let surface = ctxt
-                                        .instance
-                                        .create_surface(window.clone())
-                                        .expect("Failed to recreate surface after resume");
-                                    surface.configure(&ctxt.device, &self.surface_config);
-                                    self.surface = Some(surface);
-                                }
+                                self.restore_surface();
                                 // A rotation while away changed the size, and the
                                 // depth and MSAA targets have to follow it too.
                                 self.fit_to_window();
@@ -1873,9 +1903,10 @@ impl WgpuCanvas {
                 // The window may have changed size with no event saying so:
                 // take its size before reconfiguring, then retry once.
                 self.fit_to_window();
+                if !self.configure_surface() {
+                    return None;
+                }
                 let surface = self.surface.as_ref()?;
-                let ctxt = Context::get();
-                surface.configure(&ctxt.device, &self.surface_config);
                 match surface.get_current_texture() {
                     wgpu::CurrentSurfaceTexture::Success(texture)
                     | wgpu::CurrentSurfaceTexture::Suboptimal(texture) => Some(texture),
