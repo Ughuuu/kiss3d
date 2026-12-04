@@ -1360,11 +1360,12 @@ impl WgpuCanvas {
         self.configure_surface();
     }
 
-    /// Configures the surface with `surface_config`. A window the system has
-    /// already taken (Android, between the surface's loss and the
-    /// `Suspended` that says so) fails validation, which wgpu treats as fatal
-    /// outside a scope: here the failure drops the surface instead, and
-    /// `Resumed` builds a new one. Whether a surface is left.
+    /// Configures the surface with `surface_config`; whether it took. A
+    /// failure is a validation error, which wgpu treats as fatal outside a
+    /// scope: here it is logged and the next frame tries again. On Android it
+    /// means the system has taken the window (between the surface's loss and
+    /// the `Suspended` that says so), so the surface is dropped there, and
+    /// `Resumed` builds a new one.
     fn configure_surface(&mut self) -> bool {
         let Some(surface) = &self.surface else {
             return false;
@@ -1375,8 +1376,11 @@ impl WgpuCanvas {
             let scope = ctxt.device.push_error_scope(wgpu::ErrorFilter::Validation);
             surface.configure(&ctxt.device, &self.surface_config);
             if let Some(error) = crate::pollster::block_on(scope.pop()) {
-                log::warn!("the surface could not be configured, dropped until resumed: {error}");
-                self.surface = None;
+                log::warn!("the surface could not be configured: {error}");
+                #[cfg(target_os = "android")]
+                {
+                    self.surface = None;
+                }
                 return false;
             }
         }
@@ -1385,9 +1389,9 @@ impl WgpuCanvas {
         true
     }
 
-    /// Builds the surface anew on the window, as `Resumed` does. Android only:
-    /// the native window, and every surface on it, lives between `Resumed`
-    /// and `Suspended`. Whether a surface is left.
+    /// Builds the surface anew on the window, on `Resumed`. Android only: the
+    /// native window, and every surface on it, lives between `Resumed` and
+    /// `Suspended`. Whether a surface is left.
     #[cfg(target_os = "android")]
     fn restore_surface(&mut self) -> bool {
         let Some(window) = &self.window else {
