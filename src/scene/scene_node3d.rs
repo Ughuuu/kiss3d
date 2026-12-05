@@ -2742,6 +2742,14 @@ impl SceneNode3d {
         }
     }
 
+    /// Whether this subtree holds any object to draw. A scene with none draws
+    /// nothing into the film, so a frame may skip it.
+    pub(crate) fn has_objects(&self) -> bool {
+        let mut any = false;
+        self.apply_to_objects_recursive(&mut |_| any = true);
+        any
+    }
+
     /// Whether any surface in this subtree renders in the transparent (OIT) pass,
     /// using the same classification the material applies per object
     /// ([`AlphaMode::is_transparent`] on the object color). Lets the renderer skip

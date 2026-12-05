@@ -152,6 +152,11 @@ pub struct Window {
     pub(super) first_frame: bool,
     /// Set by [`Window::set_surface_refused`]: no frame is handed out.
     pub(super) surface_refused: bool,
+    /// Set by [`Window::set_readback_on_ask`]: a frame is copied for `snap`
+    /// only when [`Window::keep_next_frame`] asked, which `readback_asked`
+    /// holds until the next frame is drawn.
+    pub(super) readback_on_ask: bool,
+    pub(super) readback_asked: bool,
     pub(super) close_key: Option<Key>,
     pub(super) close_modifiers: Option<Modifiers>,
     /// Per-step timings of the most recently rendered frame, for the active
@@ -499,6 +504,21 @@ impl Window {
     /// draws none either while it is set.
     pub fn set_surface_refused(&mut self, refused: bool) {
         self.surface_refused = refused;
+    }
+
+    /// Copy a drawn frame for [`snap`](Self::snap) and its kin only on the
+    /// frames [`keep_next_frame`](Self::keep_next_frame) asks for, and while
+    /// recording, instead of every frame. The copy is a full-screen pass on
+    /// the GPU, which a slow phone feels; a game that reads a frame back
+    /// once in a while turns this on and asks before that frame.
+    pub fn set_readback_on_ask(&mut self, on: bool) {
+        self.readback_on_ask = on;
+    }
+
+    /// Keep the next frame drawn for `snap`, under
+    /// [`set_readback_on_ask`](Self::set_readback_on_ask).
+    pub fn keep_next_frame(&mut self) {
+        self.readback_asked = true;
     }
 
     /// Sets the background color for the window.
@@ -1282,6 +1302,8 @@ impl Window {
             should_close: false,
             first_frame: true,
             surface_refused: false,
+            readback_on_ask: false,
+            readback_asked: false,
             close_key: None,
             close_modifiers: None,
             last_timings: None,
@@ -1378,6 +1400,8 @@ impl Window {
             should_close: false,
             first_frame: true,
             surface_refused: false,
+            readback_on_ask: false,
+            readback_asked: false,
             close_key: None,
             close_modifiers: None,
             last_timings: None,

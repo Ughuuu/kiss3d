@@ -431,34 +431,75 @@ impl Window {
             self.canvas.depth_view().clone()
         };
 
-        // Clear the render target at the start of the frame
+        // A visible window presents to a surface a browser composites against the
+        // page, so force an opaque alpha there; a hidden/offscreen target keeps the
+        // scene alpha for snapshots and host-app embedding.
+        let force_opaque = !offscreen;
+
+        // A frame that draws nothing into the film skips it: no object, line or
+        // point, no sky, no screen-space effect, no effect chain, and finishing
+        // settings that leave a colour as it is. The clear then writes the
+        // background onto the output as the tonemap would have, and only text
+        // and the UI draw over it: the film's clear, its resolve and the tonemap
+        // are full-screen passes a screen of UI alone does not need.
+        let straight = renderer.is_none()
+            && scene.as_deref().is_none_or(|s| !s.has_objects())
+            && !self.point_renderer.needs_rendering()
+            && !self.polyline_renderer.needs_rendering()
+            && scene_2d.is_none()
+            && !self.point_renderer_2d.needs_rendering()
+            && !self.polyline_renderer_2d.needs_rendering()
+            && !self.skybox.is_set()
+            && self.pending_probe_captures.is_empty()
+            && !self.ssao_enabled
+            && !self.ssr_enabled
+            && !self.dof_enabled
+            && film_processing.is_empty()
+            && post_processing.is_empty()
+            && self.hdr.settings().is_plain();
+
+        // Clear the render target at the start of the frame: the film and its
+        // depth, or the output itself when the film is skipped.
         {
             let bg = self.background;
+            let (clear_view, clear) = if straight {
+                (
+                    &frame_view,
+                    crate::post_processing::HdrSettings::plain_color(bg, force_opaque),
+                )
+            } else {
+                (
+                    &color_view,
+                    wgpu::Color {
+                        r: bg.r as f64,
+                        g: bg.g as f64,
+                        b: bg.b as f64,
+                        a: bg.a as f64,
+                    },
+                )
+            };
             let clear_ts = self.gpu_timer.render_scope("clear");
             let _clear_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("clear_pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &color_view,
+                    view: clear_view,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color {
-                            r: bg.r as f64,
-                            g: bg.g as f64,
-                            b: bg.b as f64,
-                            a: bg.a as f64,
-                        }),
+                        load: wgpu::LoadOp::Clear(clear),
                         store: wgpu::StoreOp::Store,
                     },
                     depth_slice: None,
                 })],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &depth_view,
-                    depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(1.0),
-                        store: wgpu::StoreOp::Store,
-                    }),
-                    stencil_ops: None,
-                }),
+                depth_stencil_attachment: (!straight).then_some(
+                    wgpu::RenderPassDepthStencilAttachment {
+                        view: &depth_view,
+                        depth_ops: Some(wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(1.0),
+                            store: wgpu::StoreOp::Store,
+                        }),
+                        stencil_ops: None,
+                    },
+                ),
                 timestamp_writes: clear_ts,
                 occlusion_query_set: None,
                 multiview_mask: None,
@@ -740,8 +781,10 @@ impl Window {
             .as_deref()
             .is_some_and(|s| s.has_transparent_surfaces());
 
-        // Render the 3D scene using two-phase rendering
-        for pass in 0usize..camera.num_passes() {
+        // Render the 3D scene using two-phase rendering; a skipped film has
+        // nothing to draw in any pass.
+        let passes = if straight { 0 } else { camera.num_passes() };
+        for pass in 0usize..passes {
             if pass > 0 {
                 // The frame and object uniforms are shared, and `write_buffer` lands
                 // at the next submission: the previous pass must be submitted first.
@@ -1221,7 +1264,7 @@ impl Window {
         // one at high resolution on tile-based GPUs, where it is a full extra
         // round-trip of the 4× HDR film. The resolve_target is written regardless of
         // the store op.
-        if let Some(resolve_view) = &resolve_view {
+        if let Some(resolve_view) = resolve_view.as_ref().filter(|_| !straight) {
             let resolve_ts = self.gpu_timer.render_scope("resolve");
             let _resolve_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("hdr_msaa_resolve_pass"),
@@ -1413,11 +1456,6 @@ impl Window {
         // into `frame_view`. With one or more, the film is tonemapped into the first
         // ping-pong LDR target, then each effect reads the previous target and writes
         // the next (A→B→A→…), with the last effect writing the final `frame_view`.
-        // A visible window presents to a surface a browser composites against the
-        // page, so force an opaque alpha there; a hidden/offscreen target keeps the
-        // scene alpha for snapshots and host-app embedding.
-        let force_opaque = !offscreen;
-
         if reads_depth {
             let depth = if depth_view.texture().sample_count() == 1 {
                 depth_view.clone()
@@ -1481,7 +1519,9 @@ impl Window {
             }
         };
 
-        if post_processing.is_empty() {
+        if straight {
+            // The clear wrote the output already.
+        } else if post_processing.is_empty() {
             resolve(
                 &mut self.hdr,
                 &mut encoder,
@@ -1578,19 +1618,7 @@ impl Window {
 
         // Copy the rendered image into the readback texture so `snap`,
         // `snap_rect` and recording can read it back.
-        match &frame {
-            Some(frame) => self.canvas.copy_frame_to_readback(frame),
-            None => {
-                let color = self
-                    .offscreen_output_target
-                    .as_ref()
-                    .expect("offscreen render target was just created")
-                    .color_texture()
-                    .expect("offscreen render target is never the screen")
-                    .clone();
-                self.canvas.copy_texture_to_readback(&color);
-            }
-        }
+        self.copy_to_readback(frame.as_ref());
 
         // Capture frame for video recording if enabled
         #[cfg(feature = "recording")]
@@ -1804,19 +1832,7 @@ impl Window {
                 .render(&frame_view, &frame_view, w, h, ppp);
         }
 
-        match &frame {
-            Some(frame) => self.canvas.copy_frame_to_readback(frame),
-            None => {
-                let color = self
-                    .offscreen_output_target
-                    .as_ref()
-                    .expect("offscreen render target was just created")
-                    .color_texture()
-                    .expect("offscreen render target is never the screen")
-                    .clone();
-                self.canvas.copy_texture_to_readback(&color);
-            }
-        }
+        self.copy_to_readback(frame.as_ref());
 
         #[cfg(feature = "recording")]
         self.capture_frame_if_recording();
@@ -1897,6 +1913,32 @@ impl Window {
     /// That wait is spent once: after a frame has been acquired, or after the
     /// wait ran out, a failure (a minimized window, a display asleep) skips
     /// the frame immediately instead of stalling.
+    /// The frame just drawn, copied into the readback texture `snap` reads:
+    /// the surface's for a visible window, the offscreen target's for a
+    /// hidden one. Every frame, unless [`Window::set_readback_on_ask`] keeps
+    /// it to the frames [`Window::keep_next_frame`] names and to a recording.
+    fn copy_to_readback(&mut self, frame: Option<&wgpu::SurfaceTexture>) {
+        let asked = std::mem::take(&mut self.readback_asked);
+        #[cfg(feature = "recording")]
+        let asked = asked || self.is_recording();
+        if self.readback_on_ask && !asked {
+            return;
+        }
+        match frame {
+            Some(frame) => self.canvas.copy_frame_to_readback(frame),
+            None => {
+                let color = self
+                    .offscreen_output_target
+                    .as_ref()
+                    .expect("offscreen render target was just created")
+                    .color_texture()
+                    .expect("offscreen render target is never the screen")
+                    .clone();
+                self.canvas.copy_texture_to_readback(&color);
+            }
+        }
+    }
+
     fn acquire_next_frame(&mut self) -> Option<wgpu::SurfaceTexture> {
         if let Some(frame) = self.surface_texture() {
             self.first_frame = false;
