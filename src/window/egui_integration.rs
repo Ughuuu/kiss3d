@@ -97,6 +97,25 @@ fn egui_modifiers(modifiers: Modifiers) -> egui::Modifiers {
 }
 
 /// What `event` tells egui is held; `i.modifiers` hears of it no other way.
+/// A trackpad gesture's start or end, as egui hears it: a wheel event that
+/// moves nothing.
+fn scroll_phase(action: crate::event::TouchAction) -> egui::Event {
+    use crate::event::TouchAction;
+    let phase = match action {
+        TouchAction::Start => egui::TouchPhase::Start,
+        TouchAction::Move => egui::TouchPhase::Move,
+        TouchAction::End => egui::TouchPhase::End,
+        TouchAction::Cancel => egui::TouchPhase::Cancel,
+    };
+    egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::Vec2::ZERO,
+        phase,
+        source: egui::MouseWheelSource::Unknown,
+        modifiers: egui::Modifiers::default(),
+    }
+}
+
 fn held_event(event: &WindowEvent) -> Option<egui::Event> {
     event
         .modifiers()
@@ -368,6 +387,12 @@ impl Window {
                         source: egui::MouseWheelSource::Unknown,
                         modifiers: egui_modifiers(modifiers),
                     });
+            }
+            WindowEvent::ScrollPhase(action) => {
+                self.egui_context
+                    .raw_input
+                    .events
+                    .push(scroll_phase(action));
             }
             WindowEvent::Touch(id, x, y, action, _) => {
                 use crate::event::TouchAction;
@@ -734,6 +759,33 @@ mod tests {
 
     /// The chords the editor binds are punctuation, digits and function keys,
     /// none of which egui ever saw while the map held letters only.
+    #[test]
+    fn a_trackpad_scroll_moves_in_the_frame_it_arrives_and_a_wheel_eases() {
+        use crate::event::TouchAction;
+        let wheel = |dy: f32| egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, dy),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+            modifiers: egui::Modifiers::default(),
+        };
+        let scrolled = |events: Vec<egui::Event>| {
+            let ctx = egui::Context::default();
+            ctx.begin_pass(egui::RawInput {
+                events,
+                ..Default::default()
+            });
+            let delta = ctx.input(|i| i.smooth_scroll_delta.y);
+            ctx.end_pass().textures_delta.clear();
+            delta
+        };
+        assert_eq!(
+            scrolled(vec![super::scroll_phase(TouchAction::Start), wheel(40.0)]),
+            40.0
+        );
+        assert!(scrolled(vec![wheel(40.0)]) < 40.0);
+    }
+
     #[test]
     fn punctuation_digits_and_function_keys_reach_egui() {
         for (key, want) in [

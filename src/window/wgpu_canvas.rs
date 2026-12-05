@@ -416,16 +416,19 @@ pub(crate) fn collect_window_event(window_id: winit::window::WindowId, event: Wi
                 Modifiers::empty(),
             ))]
         }
-        WinitWindowEvent::MouseWheel { delta, .. } => {
+        WinitWindowEvent::MouseWheel { delta, phase, .. } => {
             let (x, y) = match delta {
                 MouseScrollDelta::LineDelta(dx, dy) => (dx as f64 * 10.0, dy as f64 * 10.0),
                 MouseScrollDelta::PixelDelta(delta) => (delta.x, delta.y),
             };
-            vec![PendingEvent::WindowEvent(WindowEvent::Scroll(
-                x,
-                y,
-                Modifiers::empty(),
-            ))]
+            let scroll = PendingEvent::WindowEvent(WindowEvent::Scroll(x, y, Modifiers::empty()));
+            let gesture = |action| PendingEvent::WindowEvent(WindowEvent::ScrollPhase(action));
+            match phase {
+                TouchPhase::Started => vec![gesture(TouchAction::Start), scroll],
+                TouchPhase::Moved => vec![scroll],
+                TouchPhase::Ended => vec![scroll, gesture(TouchAction::End)],
+                TouchPhase::Cancelled => vec![scroll, gesture(TouchAction::Cancel)],
+            }
         }
         WinitWindowEvent::KeyboardInput { event, .. } => {
             let action = translate_action(event.state);

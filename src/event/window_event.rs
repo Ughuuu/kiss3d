@@ -31,6 +31,11 @@ pub enum WindowEvent {
     MouseMotion(f64, f64),
     /// The mouse wheel was scrolled (x_offset, y_offset, modifiers).
     Scroll(f64, f64, Modifiers),
+    /// A trackpad's scroll gesture began (`Start`), or ended (`End`,
+    /// `Cancel`). A wheel's notches come with none, which is how egui tells
+    /// the two apart: it eases a wheel's steps over a few frames, and follows
+    /// a trackpad as it moves.
+    ScrollPhase(TouchAction),
     /// A keyboard key was pressed, released, or repeated (key, action, modifiers).
     Key(Key, Action, Modifiers),
     /// A character was typed.
