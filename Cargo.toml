@@ -88,7 +88,7 @@ pollster = "1"
 # no implementation and the crate does not compile. The inspector falls back to
 # its path text field there, same as on wasm.
 [target.'cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))'.dependencies]
-rfd = { version = "0.17", optional = true }
+rfd = { version = "0.18", optional = true }
 
 # Egui's accesskit, across to the platform. Not on the web, which needs a DOM to
 # mirror a tree into, nor on Android, whose adapter reaches for GameActivity's view
