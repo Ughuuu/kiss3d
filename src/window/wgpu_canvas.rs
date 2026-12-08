@@ -1695,7 +1695,13 @@ impl WgpuCanvas {
     /// waits for as long as it takes. Answers whether anything arrived. The
     /// web and iOS own their loops and cannot block here, so there it polls.
     pub fn wait_events(&mut self, timeout: Option<std::time::Duration>) -> bool {
-        self.pump_events(timeout)
+        // Typing held back for this poll waits for nothing.
+        let held = TYPED.with(|queue| !queue.borrow().is_empty());
+        self.pump_events(if held {
+            Some(std::time::Duration::ZERO)
+        } else {
+            timeout
+        })
     }
 
     /// Something that ends a [`Self::wait_events`] from another thread.
