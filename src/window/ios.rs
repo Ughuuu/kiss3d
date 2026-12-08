@@ -25,8 +25,8 @@ use objc2_foundation::{
 };
 use objc2_ui_kit::{
     NSValueUIGeometryExtensions, UIApplicationDidFinishLaunchingNotification, UIFont,
-    UIFontTextStyleBody, UIKeyInput, UIKeyboardFrameEndUserInfoKey,
-    UIKeyboardWillChangeFrameNotification, UITextInputTraits, UIView,
+    UIFontTextStyleBody, UIKeyboardFrameEndUserInfoKey, UIKeyboardWillChangeFrameNotification,
+    UIView,
 };
 use winit::application::ApplicationHandler;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
@@ -170,73 +170,13 @@ pub fn run_ios(fut: impl Future<Output = ()> + 'static) {
     let _ = event_loop.run_app(&mut app);
 }
 
-/// Text produced by the system keyboard, drained by `poll_events` into the
-/// regular event stream — typed text reaches the app the same way desktop
-/// typing does.
-pub(crate) enum TextEvent {
-    Char(char),
-    Backspace,
-}
-
 thread_local! {
-    static TEXT_EVENTS: std::cell::RefCell<Vec<TextEvent>> =
-        const { std::cell::RefCell::new(Vec::new()) };
-    // The hidden UIKeyInput view, created on the first keyboard request and
-    // kept attached: becoming/resigning first responder is what shows and
-    // hides the keyboard.
-    static KEY_VIEW: std::cell::RefCell<Option<Retained<KeyInputView>>> =
+    // The hidden text view, created on the first keyboard request and kept
+    // attached: becoming/resigning first responder is what shows and hides
+    // the keyboard.
+    static TEXT_VIEW: std::cell::RefCell<Option<Retained<super::ios_text::TextView>>> =
         const { std::cell::RefCell::new(None) };
 }
-
-pub(crate) fn take_text_events() -> Vec<TextEvent> {
-    TEXT_EVENTS.with(|events| events.borrow_mut().drain(..).collect())
-}
-
-// winit has no IME support on iOS, so the keyboard is summoned the way UIKit
-// intends: only a first responder that adopts UIKeyInput gets one, so a
-// zero-sized subview adopts it and the system delivers typed text to
-// `insertText:`. The view must not be `hidden` — a hidden view is refused
-// first-responder status — but at zero size it draws nothing.
-define_class!(
-    #[unsafe(super(UIView))]
-    #[thread_kind = MainThreadOnly]
-    #[name = "Kiss3dKeyInputView"]
-    pub(crate) struct KeyInputView;
-
-    /// UIResponder override: without it the keyboard can never appear.
-    impl KeyInputView {
-        #[unsafe(method(canBecomeFirstResponder))]
-        fn can_become_first_responder(&self) -> bool {
-            true
-        }
-    }
-
-    unsafe impl NSObjectProtocol for KeyInputView {}
-
-    unsafe impl UITextInputTraits for KeyInputView {}
-
-    unsafe impl UIKeyInput for KeyInputView {
-        #[unsafe(method(hasText))]
-        fn has_text(&self) -> bool {
-            true
-        }
-
-        #[unsafe(method(insertText:))]
-        fn insert_text(&self, text: &NSString) {
-            TEXT_EVENTS.with(|events| {
-                let mut events = events.borrow_mut();
-                for c in text.to_string().chars() {
-                    events.push(TextEvent::Char(c));
-                }
-            });
-        }
-
-        #[unsafe(method(deleteBackward))]
-        fn delete_backward(&self) {
-            TEXT_EVENTS.with(|events| events.borrow_mut().push(TextEvent::Backspace));
-        }
-    }
-);
 
 thread_local! {
     /// The URL the app was launched with, if it was launched from one.
@@ -425,24 +365,42 @@ pub(crate) fn text_scale() -> f32 {
     }
 }
 
-/// Show or hide the system keyboard for `window`.
-pub(crate) fn set_keyboard_visible(window: &Window, visible: bool) {
+/// Show the system keyboard for `window` as `input` asks, or hide it.
+pub(crate) fn set_text_input(window: &Window, input: Option<crate::event::TextInput>) {
     let Some((mtm, parent)) = ui_view(window) else {
         return;
     };
-
-    KEY_VIEW.with(|cell| {
+    TEXT_VIEW.with(|cell| {
         let mut cell = cell.borrow_mut();
-        if visible {
-            let view = cell.get_or_insert_with(|| {
-                let view: Retained<KeyInputView> =
-                    unsafe { msg_send![KeyInputView::alloc(mtm), init] };
-                parent.addSubview(&view);
-                view
-            });
-            unsafe { view.becomeFirstResponder() };
-        } else if let Some(view) = cell.as_ref() {
-            unsafe { view.resignFirstResponder() };
+        match input {
+            Some(input) => {
+                let view = cell.get_or_insert_with(|| {
+                    let view = super::ios_text::TextView::new(mtm);
+                    parent.addSubview(&view);
+                    view
+                });
+                view.ask(input);
+            }
+            None => {
+                if let Some(view) = cell.as_ref() {
+                    view.dismiss();
+                }
+            }
+        }
+    });
+}
+
+/// Where the caret is, in physical pixels, for the system's candidate bar
+/// and the text the keyboard's rect questions are answered with.
+pub(crate) fn set_caret(window: &Window, x: f64, y: f64, width: f64, height: f64) {
+    let scale = window.scale_factor();
+    let rect = CGRect::new(
+        objc2_core_foundation::CGPoint::new(x / scale, y / scale),
+        objc2_core_foundation::CGSize::new(width / scale, height / scale),
+    );
+    TEXT_VIEW.with(|cell| {
+        if let Some(view) = cell.borrow().as_ref() {
+            view.set_caret(rect);
         }
     });
 }

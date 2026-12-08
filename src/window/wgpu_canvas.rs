@@ -241,6 +241,40 @@ thread_local! {
         const { RefCell::new(Vec::new()) };
 }
 
+thread_local! {
+    /// What the platform's own text input reported (iOS's text view, the
+    /// web's hidden input, a host's Android view), until `poll_events` feeds
+    /// it to the window as typing. The keyboard is the process's, so this is
+    /// not kept per window.
+    static TYPED: RefCell<Vec<crate::event::Typed>> = const { RefCell::new(Vec::new()) };
+    /// The compositions among it, handed out by `take_ime_events` beside
+    /// winit's.
+    static TYPED_IME: RefCell<Vec<crate::event::ImeEvent>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Queue text a platform's own input produced for the next `poll_events`.
+pub(crate) fn push_typed(typed: crate::event::Typed) {
+    TYPED.with(|queue| queue.borrow_mut().push(typed));
+}
+
+#[cfg(target_os = "android")]
+thread_local! {
+    /// What shows Android's keyboard in place of NativeActivity's own, where
+    /// a host brings a text view of its own (see [`set_android_text_input`]).
+    static ANDROID_TEXT_INPUT: Cell<Option<fn(Option<crate::event::TextInput>)>> =
+        const { Cell::new(None) };
+}
+
+/// Have `show` raise and put away Android's keyboard instead of
+/// NativeActivity, which takes no text but key events: a host with a view
+/// that adopts an `InputConnection` composes, corrects and fills in, and
+/// feeds what it hears back through
+/// [`Window::push_typed`](crate::window::Window::push_typed).
+#[cfg(target_os = "android")]
+pub fn set_android_text_input(show: fn(Option<crate::event::TextInput>)) {
+    ANDROID_TEXT_INPUT.with(|cell| cell.set(Some(show)));
+}
+
 // Android lifecycle plumbing. winit can only build an EventLoop from the
 // `AndroidApp` that `android_main` receives, so it is stashed here first
 // (see `init_android`). Resumed/Suspended arrive without a window id, so they
@@ -1109,9 +1143,18 @@ impl WgpuCanvas {
                 let closure = Closure::<dyn FnMut(_)>::new(move |event: web_sys::KeyboardEvent| {
                     let key = translate_web_key(&event.code());
                     let modifiers = event.modifiers();
-                    pending
-                        .borrow_mut()
-                        .push(WindowEvent::Key(key, Action::Press, modifiers));
+                    // The hidden input a phone types into reports its text
+                    // and deletes as `beforeinput` (window::web_text), and a
+                    // key of a composition is the input method's.
+                    let hidden = super::web_text::owns(event.target());
+                    if hidden && (event.is_composing() || event.key_code() == 229) {
+                        return;
+                    }
+                    if !(hidden && matches!(key, Key::Back | Key::Delete)) {
+                        pending
+                            .borrow_mut()
+                            .push(WindowEvent::Key(key, Action::Press, modifiers));
+                    }
                     // macOS sends no keyup for a key released while ⌘ is held,
                     // which would leave that key pressed for good. Remember it
                     // and release it when ⌘ itself goes up, so it still reads
@@ -1130,7 +1173,7 @@ impl WgpuCanvas {
                     // Emit a Char event for single-character (printable) keys so
                     // egui text fields receive text input.
                     let key_string = event.key();
-                    if !is_shortcut(modifiers) && key_string.chars().count() == 1 {
+                    if !hidden && !is_shortcut(modifiers) && key_string.chars().count() == 1 {
                         if let Some(ch) = key_string.chars().next() {
                             pending.borrow_mut().push(WindowEvent::Char(ch));
                         }
@@ -1801,30 +1844,6 @@ impl WgpuCanvas {
                 }
             }
 
-            // iOS: text the system keyboard produced (window::ios) joins the
-            // stream as ordinary typing, so text fields cannot tell a soft
-            // keyboard from a hardware one.
-            #[cfg(target_os = "ios")]
-            for text_event in super::ios::take_text_events() {
-                match text_event {
-                    super::ios::TextEvent::Char(c) => {
-                        let _ = self.out_events.send(WindowEvent::Char(c));
-                    }
-                    super::ios::TextEvent::Backspace => {
-                        let _ = self.out_events.send(WindowEvent::Key(
-                            Key::Back,
-                            Action::Press,
-                            Modifiers::empty(),
-                        ));
-                        let _ = self.out_events.send(WindowEvent::Key(
-                            Key::Back,
-                            Action::Release,
-                            Modifiers::empty(),
-                        ));
-                    }
-                }
-            }
-
             // Now process only this window's events
             let events = PENDING_WINDOW_EVENTS.with(|storage| {
                 storage
@@ -1878,6 +1897,8 @@ impl WgpuCanvas {
         {
             arrived |= self.fit_to_window();
         }
+
+        arrived |= self.feed_typed();
 
         #[cfg(target_arch = "wasm32")]
         {
@@ -2223,20 +2244,69 @@ impl WgpuCanvas {
         }
     }
 
-    /// Show or hide the platform's on-screen keyboard.
+    /// What the platform's own text input reported, joined to the stream as
+    /// ordinary typing, so a field cannot tell a soft keyboard from a
+    /// hardware one; a composition goes beside it, as winit's does.
     ///
-    /// Android asks the activity (`show_soft_input`, working since
-    /// android-activity 0.6.1); iOS goes through the hidden UIKeyInput view in
-    /// `window::ios`, since winit has no IME support there. Desktop and web
-    /// no-op: hardware keyboards need no summoning and the browser manages
-    /// its own.
-    pub fn set_keyboard_visible(&self, visible: bool) {
+    /// The two reach egui a frame apart (typing is handled from the stream
+    /// at the next frame's start, a composition the frame it is polled), so a
+    /// composition that follows typing waits for the next poll, which keeps
+    /// a correction's deletes ahead of its new word.
+    fn feed_typed(&mut self) -> bool {
+        let mut typed: Vec<crate::event::Typed> = TYPED.with(|queue| queue.take());
+        let typing = |t: &crate::event::Typed| !matches!(t, crate::event::Typed::Ime(_));
+        if let Some(first) = typed.iter().position(typing) {
+            if let Some(after) = typed[first..].iter().position(|t| !typing(t)) {
+                let later = typed.split_off(first + after);
+                TYPED.with(|queue| {
+                    let mut queue = queue.borrow_mut();
+                    let newer = std::mem::replace(&mut *queue, later);
+                    queue.extend(newer);
+                });
+            }
+        }
+        let arrived = !typed.is_empty();
+        let tap = |out: &Sender<WindowEvent>, key: Key| {
+            for action in [Action::Press, Action::Release] {
+                let _ = out.send(WindowEvent::Key(key, action, Modifiers::empty()));
+            }
+        };
+        for typed in typed {
+            match typed {
+                crate::event::Typed::Text(text) => {
+                    for c in text.chars() {
+                        let _ = self.out_events.send(WindowEvent::Char(c));
+                    }
+                }
+                crate::event::Typed::Ime(event) => {
+                    TYPED_IME.with(|queue| queue.borrow_mut().push(event));
+                }
+                crate::event::Typed::Backspace => tap(&self.out_events, Key::Back),
+                crate::event::Typed::Delete => tap(&self.out_events, Key::Delete),
+                crate::event::Typed::Enter => tap(&self.out_events, Key::Return),
+            }
+        }
+        arrived
+    }
+
+    /// Raise the on-screen keyboard `input` asks for, or put it away.
+    ///
+    /// iOS goes through the hidden `UITextInput` view in `window::ios_text`,
+    /// since winit has no IME support there; the web through a hidden input
+    /// focused while typing; Android asks the activity (`show_soft_input`),
+    /// or the host's own view where one is set with
+    /// [`set_android_text_input`]. A desktop needs no summoning.
+    pub fn set_text_input(&self, input: Option<crate::event::TextInput>) {
         #[cfg(target_os = "android")]
         {
-            KEYBOARD_ASKED.with(|asked| asked.set(visible));
+            KEYBOARD_ASKED.with(|asked| asked.set(input.is_some()));
+            if let Some(show) = ANDROID_TEXT_INPUT.with(Cell::get) {
+                show(input);
+                return;
+            }
             ANDROID_APP.with(|app| {
                 if let Some(app) = &*app.borrow() {
-                    if visible {
+                    if input.is_some() {
                         app.show_soft_input(true);
                     } else {
                         app.hide_soft_input(false);
@@ -2246,10 +2316,12 @@ impl WgpuCanvas {
         }
         #[cfg(target_os = "ios")]
         if let Some(window) = &self.window {
-            super::ios::set_keyboard_visible(window, visible);
+            super::ios::set_text_input(window, input);
         }
-        #[cfg(not(any(target_os = "android", target_os = "ios")))]
-        let _ = visible;
+        #[cfg(target_arch = "wasm32")]
+        super::web_text::set_text_input(input);
+        #[cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))]
+        let _ = input;
     }
 
     /// The system's status bar over the window: its icons drawn for a dark
@@ -2373,10 +2445,11 @@ impl WgpuCanvas {
         Vec::new()
     }
 
-    /// Composed text since the last call; empty until `set_ime_allowed(true)`.
+    /// Composed text since the last call: winit's once `set_ime_allowed(true)`,
+    /// and the platform text input's while the keyboard is up.
     pub fn take_ime_events(&self) -> Vec<crate::event::ImeEvent> {
         #[cfg(not(target_arch = "wasm32"))]
-        {
+        let mut mine: Vec<crate::event::ImeEvent> = {
             let Some(window) = &self.window else {
                 return Vec::new();
             };
@@ -2388,17 +2461,17 @@ impl WgpuCanvas {
                 *events = others;
                 mine.into_iter().map(|(_, event)| event).collect()
             })
-        }
+        };
         #[cfg(target_arch = "wasm32")]
-        {
-            Vec::new()
-        }
+        let mut mine = Vec::new();
+        mine.extend(TYPED_IME.with(|queue| queue.take()));
+        mine
     }
 
     /// Let the platform compose text through its input method. Not on Android
     /// or iOS, where winit's switch is the on-screen keyboard itself (on iOS
     /// it makes winit's `UIKeyInput` view first responder), which
-    /// [`set_keyboard_visible`](Self::set_keyboard_visible) shows with focus.
+    /// [`set_text_input`](Self::set_text_input) shows with focus.
     pub fn set_ime_allowed(&self, allowed: bool) {
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         if let Some(window) = &self.window {
@@ -2514,6 +2587,14 @@ impl WgpuCanvas {
     /// Where the text being composed sits, in physical pixels, so the system's
     /// candidate window opens beside it rather than in a corner.
     pub fn set_ime_cursor_area(&self, x: f64, y: f64, width: f64, height: f64) {
+        #[cfg(target_os = "ios")]
+        if let Some(window) = &self.window {
+            super::ios::set_caret(window, x, y, width, height);
+        }
+        #[cfg(target_arch = "wasm32")]
+        if let Some(window) = &self.window {
+            super::web_text::set_caret(window, x, y, width, height);
+        }
         if let Some(window) = &self.window {
             window.set_ime_cursor_area(
                 winit::dpi::PhysicalPosition::new(x, y),

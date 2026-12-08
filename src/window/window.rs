@@ -400,13 +400,23 @@ impl Window {
         self.canvas.is_maximized()
     }
 
-    /// Shows or hides the platform's on-screen keyboard.
+    /// Raises the on-screen keyboard `input` asks for, or puts it away
+    /// with `None`.
     ///
     /// # Platform-specific
-    /// Android and iOS summon the system keyboard; typed text then arrives as
-    /// ordinary `Char`/`Key` events. Desktop and web are no-ops.
-    pub fn set_keyboard_visible(&self, visible: bool) {
-        self.canvas.set_keyboard_visible(visible);
+    /// Android and iOS summon the system keyboard of the kind `input` names,
+    /// its Return key labelled as it asks; the web focuses a hidden input
+    /// with the same hints. Typed text then arrives as ordinary `Char`/`Key`
+    /// events, and a composition as [`Self::ime_events`]. A desktop no-ops.
+    pub fn set_text_input(&self, input: Option<crate::event::TextInput>) {
+        self.canvas.set_text_input(input);
+    }
+
+    /// Feed text a platform's own input produced into the window, as typing:
+    /// how a host's text view (an Android `InputConnection`) reaches the
+    /// window's fields.
+    pub fn push_typed(&self, typed: crate::event::Typed) {
+        super::wgpu_canvas::push_typed(typed);
     }
 
     /// The system's status bar over the window: icons for a dark page
@@ -437,7 +447,7 @@ impl Window {
     }
 
     /// Let the platform compose text through its input method. On Android and
-    /// iOS this never raises the on-screen keyboard; [`Self::set_keyboard_visible`] does.
+    /// iOS this never raises the on-screen keyboard; [`Self::set_text_input`] does.
     pub fn set_ime_allowed(&self, allowed: bool) {
         self.canvas.set_ime_allowed(allowed);
     }

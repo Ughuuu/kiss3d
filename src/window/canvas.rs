@@ -266,9 +266,10 @@ impl Canvas {
         self.canvas.set_status_bar(dark_page, hidden);
     }
 
-    /// Show or hide the platform's on-screen keyboard (mobile; no-op elsewhere).
-    pub fn set_keyboard_visible(&self, visible: bool) {
-        self.canvas.set_keyboard_visible(visible);
+    /// Raise the on-screen keyboard `input` asks for, or put it away
+    /// (phones and the web; no-op elsewhere).
+    pub fn set_text_input(&self, input: Option<crate::event::TextInput>) {
+        self.canvas.set_text_input(input);
     }
 
     /// Whether the window is currently fullscreen.
