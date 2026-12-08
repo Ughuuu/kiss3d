@@ -179,11 +179,18 @@ impl HdrSettings {
     }
 
     /// What the tonemap pass writes for a film pixel of `color` under
-    /// [`is_plain`](Self::is_plain) settings: clamped, then encoded with the
-    /// `1/2.2` power `apply_tonemap` ends on, the alpha `1` when `opaque`.
+    /// [`is_plain`](Self::is_plain) settings: clamped, then encoded by the
+    /// sRGB curve `apply_tonemap` ends on, the alpha `1` when `opaque`.
     #[must_use]
     pub fn plain_color(color: crate::color::Color, opaque: bool) -> wgpu::Color {
-        let encode = |c: f32| f64::from(c.clamp(0.0, 1.0)).powf(1.0 / 2.2);
+        let encode = |c: f32| {
+            let c = f64::from(c.clamp(0.0, 1.0));
+            if c <= 0.003_130_8 {
+                c * 12.92
+            } else {
+                1.055 * c.powf(1.0 / 2.4) - 0.055
+            }
+        };
         wgpu::Color {
             r: encode(color.r),
             g: encode(color.g),
