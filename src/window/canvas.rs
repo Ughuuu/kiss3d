@@ -259,6 +259,13 @@ impl Canvas {
         self.canvas.is_maximized()
     }
 
+    /// The system's status bar: icons for a dark page (`Some(true)`), a
+    /// light one (`Some(false)`) or the system's appearance (`None`), and
+    /// whether it is hidden. iOS only.
+    pub fn set_status_bar(&self, dark_page: Option<bool>, hidden: bool) {
+        self.canvas.set_status_bar(dark_page, hidden);
+    }
+
     /// Show or hide the platform's on-screen keyboard (mobile; no-op elsewhere).
     pub fn set_keyboard_visible(&self, visible: bool) {
         self.canvas.set_keyboard_visible(visible);

@@ -253,6 +253,12 @@ thread_local! {
         const { RefCell::new(None) };
 }
 
+/// The activity handle the loop was started with, on the loop's thread.
+#[cfg(target_os = "android")]
+pub(crate) fn android_app() -> Option<winit::platform::android::activity::AndroidApp> {
+    ANDROID_APP.with(|cell| cell.borrow().clone())
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 thread_local! {
     static LIFECYCLE_EVENTS: RefCell<Vec<LifecycleEvent>> = const { RefCell::new(Vec::new()) };
@@ -2244,6 +2250,26 @@ impl WgpuCanvas {
         }
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         let _ = visible;
+    }
+
+    /// The system's status bar over the window: its icons drawn for a dark
+    /// page (`Some(true)`, light icons), a light one (`Some(false)`), or as
+    /// the system's appearance says (`None`), and whether it is hidden.
+    ///
+    /// iOS only, through the window's view controller; elsewhere a no-op.
+    pub fn set_status_bar(&self, dark_page: Option<bool>, hidden: bool) {
+        #[cfg(target_os = "ios")]
+        if let Some(window) = &self.window {
+            use winit::platform::ios::{StatusBarStyle, WindowExtIOS};
+            window.set_preferred_status_bar_style(match dark_page {
+                None => StatusBarStyle::Default,
+                Some(true) => StatusBarStyle::LightContent,
+                Some(false) => StatusBarStyle::DarkContent,
+            });
+            window.set_prefers_status_bar_hidden(hidden);
+        }
+        #[cfg(not(target_os = "ios"))]
+        let _ = (dark_page, hidden);
     }
 
     /// Enter or leave borderless fullscreen on the current monitor.

@@ -409,6 +409,13 @@ impl Window {
         self.canvas.set_keyboard_visible(visible);
     }
 
+    /// The system's status bar over the window: icons for a dark page
+    /// (`Some(true)`), a light one (`Some(false)`) or the system's appearance
+    /// (`None`), and whether it is hidden. iOS only.
+    pub fn set_status_bar(&self, dark_page: Option<bool>, hidden: bool) {
+        self.canvas.set_status_bar(dark_page, hidden);
+    }
+
     /// Whether the window is currently fullscreen.
     pub fn is_fullscreen(&self) -> bool {
         self.canvas.is_fullscreen()

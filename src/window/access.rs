@@ -11,9 +11,8 @@
 //! through [`Window::take_access_events`]. What the app says back goes through
 //! [`Window::update_access`].
 //!
-//! No adapter on the web (a page would need a DOM to mirror the tree into) or on
-//! Android (AccessKit's reaches for `GameActivity`, and kiss3d runs on
-//! `NativeActivity`): there a window hears nothing and an update goes nowhere.
+//! No adapter on the web, where a page would need a DOM to mirror the tree into:
+//! there a window hears nothing and an update goes nowhere.
 //!
 //! [`CanvasSetup::accessible`]: super::CanvasSetup::accessible
 //! [`Window::take_access_events`]: super::Window::take_access_events
@@ -35,32 +34,22 @@ pub enum AccessEvent {
     Deactivated,
 }
 
-#[cfg(all(
-    feature = "egui",
-    not(any(target_arch = "wasm32", target_os = "android"))
-))]
+#[cfg(all(feature = "egui", not(target_arch = "wasm32")))]
 pub(crate) use adapter::{window_event, Access, AVAILABLE};
-#[cfg(not(any(
-    target_arch = "wasm32",
-    all(feature = "egui", not(target_os = "android"))
-)))]
+#[cfg(not(any(target_arch = "wasm32", feature = "egui")))]
 pub(crate) use no_adapter::window_event;
-#[cfg(not(all(
-    feature = "egui",
-    not(any(target_arch = "wasm32", target_os = "android"))
-)))]
+#[cfg(not(all(feature = "egui", not(target_arch = "wasm32"))))]
 pub(crate) use no_adapter::{Access, AVAILABLE};
 
-#[cfg(all(
-    feature = "egui",
-    not(any(target_arch = "wasm32", target_os = "android"))
-))]
+#[cfg(all(feature = "egui", not(target_arch = "wasm32")))]
 mod adapter {
     use super::{AccessEvent, TreeUpdate};
     use crate::window::wgpu_canvas::loop_waker;
     use crate::window::Waker;
-    #[cfg(not(target_os = "ios"))]
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
     use accesskit_winit::Adapter;
+    #[cfg(target_os = "android")]
+    use android::Adapter;
     use egui::accesskit::{ActionHandler, ActionRequest, ActivationHandler, DeactivationHandler};
     #[cfg(target_os = "ios")]
     use ios::Adapter;
@@ -137,7 +126,7 @@ mod adapter {
                 queue: Arc::clone(&queue),
                 waker: loop_waker(),
             };
-            #[cfg(not(target_os = "ios"))]
+            #[cfg(not(any(target_os = "ios", target_os = "android")))]
             let adapter = crate::window::wgpu_canvas::with_active_loop(|event_loop| {
                 Adapter::with_direct_handlers(
                     event_loop,
@@ -147,7 +136,7 @@ mod adapter {
                     heard,
                 )
             });
-            #[cfg(target_os = "ios")]
+            #[cfg(any(target_os = "ios", target_os = "android"))]
             let adapter = Adapter::new(window, heard);
             let id = window.id();
             ATTACHED.with(|attached| {
@@ -232,6 +221,112 @@ mod adapter {
         }
     }
 
+    /// Android's adapter, injected as the accessibility delegate of the view
+    /// `NativeActivity` draws into. One view takes one delegate, so a second
+    /// window while the first adapter lives gets none.
+    #[cfg(target_os = "android")]
+    mod android {
+        use super::Heard;
+        use accesskit_android::jni::objects::JObject;
+        use accesskit_android::jni::{jni_sig, jni_str, Env, JavaVM};
+        use accesskit_android::{jni, InjectingAdapter};
+        use egui::accesskit::TreeUpdate;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use winit::event::WindowEvent;
+        use winit::window::Window;
+
+        static LIVE: AtomicBool = AtomicBool::new(false);
+
+        pub(super) struct Adapter(Option<InjectingAdapter>);
+
+        impl Adapter {
+            pub(super) fn new(_window: &Window, heard: Heard) -> Self {
+                if LIVE.swap(true, Ordering::AcqRel) {
+                    log::warn!(
+                        "a second window gets no screen reader: the activity's view has one"
+                    );
+                    return Self(None);
+                }
+                let Some(app) = crate::window::wgpu_canvas::android_app() else {
+                    LIVE.store(false, Ordering::Release);
+                    return Self(None);
+                };
+                // SAFETY: android-activity's VM, valid for the process.
+                let vm = unsafe { JavaVM::from_raw(app.vm_as_ptr().cast()) };
+                let made = vm.attach_current_thread(|env| -> jni::errors::Result<_> {
+                    // SAFETY: android-activity's global reference to the
+                    // activity, kept for the process; this never deletes it.
+                    let activity = unsafe { JObject::from_raw(env, app.activity_as_ptr().cast()) };
+                    let host = host_view(env, &activity)?;
+                    Ok(InjectingAdapter::new(env, &host, heard.clone(), heard))
+                });
+                match made {
+                    Ok(adapter) => Self(Some(adapter)),
+                    Err(err) => {
+                        log::warn!("no screen reader: the activity's view was not found: {err}");
+                        LIVE.store(false, Ordering::Release);
+                        Self(None)
+                    }
+                }
+            }
+
+            pub(super) fn update_if_active(&mut self, update: impl FnOnce() -> TreeUpdate) {
+                if let Some(adapter) = &mut self.0 {
+                    adapter.update_if_active(update);
+                }
+            }
+
+            pub(super) fn process_event(&mut self, _window: &Window, _event: &WindowEvent) {}
+        }
+
+        impl Drop for Adapter {
+            fn drop(&mut self) {
+                if self.0.take().is_some() {
+                    LIVE.store(false, Ordering::Release);
+                }
+            }
+        }
+
+        /// The view `NativeActivity` sets as its content, the one its surface
+        /// and touches belong to: the first child of `android.R.id.content`.
+        fn host_view<'local>(
+            env: &mut Env<'local>,
+            activity: &JObject<'_>,
+        ) -> jni::errors::Result<JObject<'local>> {
+            let ids = env.find_class(jni_str!(jni = jni, "android/R$id"))?;
+            let content = env
+                .get_static_field(
+                    &ids,
+                    jni_str!(jni = jni, "content"),
+                    jni_sig!(jni = jni, "I"),
+                )?
+                .i()?;
+            let frame = env
+                .call_method(
+                    activity,
+                    jni_str!(jni = jni, "findViewById"),
+                    jni_sig!(jni = jni, "(I)Landroid/view/View;"),
+                    &[content.into()],
+                )?
+                .l()?;
+            if frame.is_null() {
+                return Err(jni::errors::Error::NullPtr("android.R.id.content"));
+            }
+            let view = env
+                .call_method(
+                    &frame,
+                    jni_str!(jni = jni, "getChildAt"),
+                    jni_sig!(jni = jni, "(I)Landroid/view/View;"),
+                    &[0i32.into()],
+                )?
+                .l()?;
+            if view.is_null() {
+                return Err(jni::errors::Error::NullPtr("the content's view"));
+            }
+            Ok(view)
+        }
+    }
+
     /// What every window event has to pass through before the app handles it.
     pub(crate) fn window_event(id: WindowId, event: &WindowEvent) {
         ATTACHED.with(|attached| {
@@ -244,10 +339,7 @@ mod adapter {
     }
 }
 
-#[cfg(not(all(
-    feature = "egui",
-    not(any(target_arch = "wasm32", target_os = "android"))
-)))]
+#[cfg(not(all(feature = "egui", not(target_arch = "wasm32"))))]
 mod no_adapter {
     #[cfg(feature = "egui")]
     use super::{AccessEvent, TreeUpdate};

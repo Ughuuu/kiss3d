@@ -34,7 +34,7 @@ default = ["text", "egui-default-fonts", "image-formats", "webgl", "tony-lut"]
 # `rfd` powers the inspector's native "Open…" image dialogs (unused on wasm, which
 # falls back to a path text field). `accesskit_winit` is the platform's way into a
 # window for a screen reader, made only for one opened with `CanvasSetup::accessible`.
-egui = ["dep:egui", "dep:egui-wgpu", "dep:rfd", "dep:accesskit_winit", "dep:accesskit_ios"]
+egui = ["dep:egui", "dep:egui-wgpu", "dep:rfd", "dep:accesskit_winit", "dep:accesskit_ios", "dep:accesskit_android"]
 recording = ["dep:ffmpeg-the-third"]
 serde = ["dep:serde", "glamx/serde", "bitflags/serde", "rgb/serde", "wgpu/serde"]
 # If enabled, switching between the ray-tracer and the rasterizer is possible while kipping
@@ -91,9 +91,10 @@ pollster = "1"
 rfd = { version = "0.18", optional = true }
 
 # Egui's accesskit, across to the platform. Not on the web, which needs a DOM to
-# mirror a tree into, nor on Android, whose adapter reaches for GameActivity's view
-# and this crate runs on NativeActivity. On iOS UIKit's adapter directly: the
-# winit one asks winit whether the window is visible, and winit answers by warning.
+# mirror a tree into. On Android and iOS the platform's adapter directly: winit's
+# reaches for GameActivity's view on Android, where this crate runs on
+# NativeActivity, and on iOS asks winit whether the window is visible, which
+# winit answers by warning.
 [target.'cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))'.dependencies]
 accesskit_winit = { version = "0.34", optional = true }
 
@@ -105,6 +106,9 @@ accesskit_winit = { version = "0.34", optional = true }
 [target.'cfg(target_os = "android")'.dependencies]
 winit = { version = "0.30", features = ["android-native-activity"] }
 android-activity = "0.6.1"
+# A screen reader's way in, injected into NativeActivity's own view; its Java
+# delegate is loaded from the dex the crate embeds. See the note on `accesskit_winit`.
+accesskit_android = { version = "0.10", features = ["embedded-dex"], optional = true }
 
 # The on-screen keyboard: winit has no iOS IME support, so `set_keyboard_visible`
 # summons UIKit's keyboard itself through a hidden UIKeyInput view (window/ios.rs).
