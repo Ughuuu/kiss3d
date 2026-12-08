@@ -452,6 +452,11 @@ impl TextView {
     pub(crate) fn dismiss(&self) {
         self.document().clear();
         self.resignFirstResponder();
+        // UIKit hands first responder back to winit's view, which takes a
+        // keyboard of its own; that one goes down too.
+        if let Some(parent) = self.superview().filter(|parent| parent.isFirstResponder()) {
+            parent.resignFirstResponder();
+        }
     }
 
     pub(crate) fn set_caret(&self, caret: CGRect) {
