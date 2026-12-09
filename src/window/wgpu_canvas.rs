@@ -91,13 +91,6 @@ thread_local! {
     static EVENT_LOOP: RefCell<Option<EventLoop<()>>> = const { RefCell::new(None) };
 }
 
-#[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
-thread_local! {
-    /// Window changes a frame drawn inside a pump asked for: they run in a
-    /// turn of their own once that pump returns.
-    static DEFERRED: RefCell<Vec<Box<dyn FnOnce()>>> = const { RefCell::new(Vec::new()) };
-}
-
 /// Ends a [`WgpuCanvas::wait_events`] from any thread.
 #[derive(Clone, Debug)]
 pub struct Waker(
@@ -264,14 +257,7 @@ pub(crate) fn pump_loop(timeout: Option<std::time::Duration>, resized: &mut dyn 
         let _ = event_loop.pump_app_events(timeout, &mut collector);
         Some(collector.arrived)
     });
-    let Some(arrived) = pumped else {
-        return false;
-    };
-    #[cfg(not(target_os = "android"))]
-    for change in DEFERRED.with(|deferred| std::mem::take(&mut *deferred.borrow_mut())) {
-        with_active_loop(|_| change());
-    }
-    arrived
+    pumped.unwrap_or(false)
 }
 
 /// `attrs` asking for no more than `monitor` holds. A window that does not fit
@@ -1789,15 +1775,7 @@ impl WgpuCanvas {
 
     /// Polls events from the window system. Answers whether any arrived.
     pub fn poll_events(&mut self) -> bool {
-        self.pump_events(Some(std::time::Duration::ZERO))
-    }
-
-    /// Blocks until the window system has an event, a [`Waker`] wakes it, or
-    /// `timeout` passes, then polls as [`Self::poll_events`] does; `None`
-    /// waits for as long as it takes. Answers whether anything arrived. The
-    /// web and iOS own their loops and cannot block here, so there it polls.
-    pub fn wait_events(&mut self, timeout: Option<std::time::Duration>) -> bool {
-        self.pump_events(timeout)
+        self.wait_events(Some(std::time::Duration::ZERO))
     }
 
     /// Something that ends a [`Self::wait_events`] from another thread.
@@ -1826,7 +1804,11 @@ impl WgpuCanvas {
         }
     }
 
-    fn pump_events(&mut self, timeout: Option<std::time::Duration>) -> bool {
+    /// Blocks until the window system has an event, a [`Waker`] wakes it, or
+    /// `timeout` passes, then polls as [`Self::poll_events`] does; `None`
+    /// waits for as long as it takes. Answers whether anything arrived. The
+    /// web and iOS own their loops and cannot block here, so there it polls.
+    pub fn wait_events(&mut self, timeout: Option<std::time::Duration>) -> bool {
         // A headless canvas has no window and no event loop; nothing to poll.
         if self.window.is_none() {
             return false;
@@ -2431,13 +2413,16 @@ impl WgpuCanvas {
     /// Run `change` on the window inside a turn of its event loop where kiss3d
     /// pumps one: winit on macOS drops an event raised while no handler is set,
     /// and a resize or a focus change raised between pumps would be lost.
-    fn change_window(&self, change: impl FnOnce(&Window) + 'static) {
+    fn change_window(&self, change: impl FnOnce(&Window)) {
         let Some(window) = &self.window else {
             return;
         };
+        // A frame drawn inside a pump is in a turn of the loop already.
         #[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
-        in_turn(Arc::clone(window), change);
-        #[cfg(any(target_arch = "wasm32", target_os = "ios", target_os = "android"))]
+        if EVENT_LOOP.with(|cell| cell.try_borrow_mut().is_ok()) {
+            with_active_loop(|_| change(window));
+            return;
+        }
         change(window);
     }
 
@@ -2454,21 +2439,6 @@ impl WgpuCanvas {
             }
         });
     }
-}
-
-/// `change` on `window` in a turn of the loop. One a frame drawn inside a
-/// pump asks for finds the loop busy, and runs once that pump returns.
-#[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
-fn in_turn(window: Arc<Window>, change: impl FnOnce(&Window) + 'static) {
-    if EVENT_LOOP.with(|cell| cell.try_borrow_mut().is_err()) {
-        DEFERRED.with(|deferred| {
-            deferred
-                .borrow_mut()
-                .push(Box::new(move || change(&window)));
-        });
-        return;
-    }
-    with_active_loop(|_| change(&window));
 }
 
 /// The current monitor's largest video mode at its highest refresh rate, or

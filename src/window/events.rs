@@ -61,10 +61,10 @@ impl Window {
     /// [`Self::wait_events`], drawing each time the window changes size
     /// meanwhile: AppKit and Windows hold the pump through a drag on the
     /// window's edge until the button comes up, and a frame `draw` draws is the
-    /// only one until then. It reads what was heard so far, and asks for no
-    /// pump of its own. A resize to the size drawn already draws nothing. An app pumping this way before each frame turns
-    /// [`Self::set_polls_in_render`] off, or a drag a poll inside a frame
-    /// starts draws nothing.
+    /// only one until then. A resize to the size drawn already draws nothing.
+    /// From the first call on, [`render`](Self::render) reads what this heard
+    /// and pumps no more: a drag a pump inside a frame started would draw
+    /// nothing. An app calling this pumps through it before each frame.
     pub fn wait_events_drawing(
         &mut self,
         timeout: Option<std::time::Duration>,
@@ -77,6 +77,10 @@ impl Window {
             timeout
         };
         let (timeout, owed) = self.canvas.before_pump(timeout);
+        #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+        {
+            self.pumped_by_app = true;
+        }
         #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
         let pumped = super::wgpu_canvas::pump_loop(timeout, &mut || {
             let drawn = self.size();
@@ -91,13 +95,6 @@ impl Window {
             false
         };
         queued | owed | pumped | self.canvas.drain_events()
-    }
-
-    /// Whether [`render`](Self::render) polls the window system before it
-    /// draws, as it does unless told: an app that pumps through
-    /// [`Self::wait_events_drawing`] before each frame turns it off.
-    pub fn set_polls_in_render(&mut self, polls: bool) {
-        self.polls_in_render = polls;
     }
 
     /// What a screen reader asked since the last call: a reader arriving or
@@ -183,10 +180,10 @@ impl Window {
         // Not polling, render still hands over what a pump heard, a window
         // change made in this frame's own turn among it, so the frame is
         // drawn at the size it left.
-        self.events_queued = if self.polls_in_render {
-            self.canvas.poll_events()
-        } else {
+        self.events_queued = if self.pumped_by_app {
             self.canvas.drain_events()
+        } else {
+            self.canvas.poll_events()
         };
         let ime = self.canvas.take_ime_events();
         #[cfg(feature = "egui")]
