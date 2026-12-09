@@ -517,7 +517,7 @@ impl ObjectMaterial2d {
         // Load wireframe shader
         let wireframe_shader = ctxt.create_shader_module(
             Some("planar_wireframe_shader"),
-            &crate::builtin::linked("package::wireframe_polyline2d", &[]),
+            crate::builtin::linked("package::wireframe_polyline2d", &[]),
         );
 
         // Wireframe pipeline, built lazily per MSAA sample count.
@@ -678,7 +678,7 @@ impl ObjectMaterial2d {
         // Load points shader
         let points_shader = ctxt.create_shader_module(
             Some("planar_points_shader"),
-            &crate::builtin::linked("package::wireframe_points2d", &[]),
+            crate::builtin::linked("package::wireframe_points2d", &[]),
         );
 
         // Points pipeline, built lazily per MSAA sample count.
@@ -850,7 +850,7 @@ impl ObjectMaterial2d {
         }
         let wgsl = compile_object2d_wgsl(features);
         let module =
-            Rc::new(Context::get().create_shader_module(Some("planar_material_shader"), &wgsl));
+            Rc::new(Context::get().create_shader_module(Some("planar_material_shader"), wgsl));
         self.surface_shaders
             .borrow_mut()
             .insert(features, module.clone());

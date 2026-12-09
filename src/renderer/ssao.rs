@@ -171,7 +171,7 @@ impl Ssao {
         };
         let ssao_pipeline = make_pipeline(
             "ssao",
-            &crate::builtin::linked("package::ssao", &[]),
+            crate::builtin::linked("package::ssao", &[]),
             &ssao_layout,
         );
         let blur_pipeline = make_pipeline(
@@ -214,7 +214,6 @@ impl Ssao {
         }
     }
 
-    #[allow(clippy::type_complexity)]
     #[allow(clippy::type_complexity)]
     fn make_targets(
         width: u32,

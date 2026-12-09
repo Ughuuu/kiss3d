@@ -109,7 +109,7 @@ impl Crt {
 
         let shader = ctxt.create_shader_module(
             Some("crt_shader"),
-            &crate::builtin::linked("package::crt", &[]),
+            crate::builtin::linked("package::crt", &[]),
         );
 
         let vertex_buffer_layout = wgpu::VertexBufferLayout {

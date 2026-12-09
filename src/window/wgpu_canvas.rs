@@ -390,7 +390,7 @@ thread_local! {
 }
 
 /// The activity handle the loop was started with, on the loop's thread.
-#[cfg(target_os = "android")]
+#[cfg(all(target_os = "android", feature = "egui"))]
 pub(crate) fn android_app() -> Option<winit::platform::android::activity::AndroidApp> {
     ANDROID_APP.with(|cell| cell.borrow().clone())
 }

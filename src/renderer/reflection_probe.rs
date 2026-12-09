@@ -373,7 +373,7 @@ impl ReflectionProbes {
         let ctxt = Context::get();
         let shader = ctxt.create_shader_module(
             Some("reflection_probe_downsample"),
-            &crate::builtin::linked("package::env_downsample", &[]),
+            crate::builtin::linked("package::env_downsample", &[]),
         );
         let layout = ctxt.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("reflection_probe_downsample_layout"),
@@ -599,7 +599,7 @@ impl ProbeCapture {
 
         let shader = ctxt.create_shader_module(
             Some("cube_to_equirect"),
-            &crate::builtin::linked("package::cube_to_equirect", &[]),
+            crate::builtin::linked("package::cube_to_equirect", &[]),
         );
         let reproject_layout = ctxt.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("probe_reproject_layout"),

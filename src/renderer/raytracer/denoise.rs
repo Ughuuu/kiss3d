@@ -101,7 +101,7 @@ impl Denoise {
 
         let shader = ctxt.create_shader_module(
             Some("rt_denoise_shader"),
-            &crate::builtin::linked("package::denoise", &[]),
+            crate::builtin::linked("package::denoise", &[]),
         );
 
         let pipeline = ctxt.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {

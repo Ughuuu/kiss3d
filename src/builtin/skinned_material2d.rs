@@ -364,7 +364,7 @@ impl SkinnedMaterial2d {
 
         let shader = ctxt.create_shader_module(
             Some("skinned2d_shader"),
-            &crate::builtin::linked("package::skinned2d", &[]),
+            crate::builtin::linked("package::skinned2d", &[]),
         );
 
         let build = Rc::new(move |sample_count: u32, cull: bool| {

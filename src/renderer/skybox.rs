@@ -96,7 +96,7 @@ impl Skybox {
         // `skybox` imports the shared equirect mapping from the `pbr_env` module.
         let shader = ctxt.create_shader_module(
             Some("skybox_shader"),
-            &crate::builtin::linked("package::skybox", &[]),
+            crate::builtin::linked("package::skybox", &[]),
         );
 
         // Built lazily per MSAA sample count to match the HDR scene attachment.

@@ -105,7 +105,7 @@ impl Waves {
         // Load shader
         let shader = ctxt.create_shader_module(
             Some("waves_shader"),
-            &crate::builtin::linked("package::waves", &[]),
+            crate::builtin::linked("package::waves", &[]),
         );
 
         // Vertex buffer layout

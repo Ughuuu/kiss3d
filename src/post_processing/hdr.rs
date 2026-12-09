@@ -309,7 +309,7 @@ fn build_bloom(bloom_layout: &wgpu::BindGroupLayout) -> BloomPipelines {
 
     let bloom_shader = ctxt.create_shader_module(
         Some("hdr_bloom_shader"),
-        &crate::builtin::linked("package::hdr_bloom", &[]),
+        crate::builtin::linked("package::hdr_bloom", &[]),
     );
 
     let bloom_pipeline_layout = ctxt.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -402,7 +402,7 @@ fn build_exposure(
     let ctxt = Context::get();
     let meter_shader = ctxt.create_shader_module(
         Some("hdr_autoexposure_meter"),
-        &crate::builtin::linked("package::auto_exposure_meter", &[]),
+        crate::builtin::linked("package::auto_exposure_meter", &[]),
     );
     let make_1x1_pipeline =
         |label: &str, layout: &wgpu::BindGroupLayout, shader: &wgpu::ShaderModule| {
@@ -453,7 +453,7 @@ fn build_exposure(
 
     let adapt_shader = ctxt.create_shader_module(
         Some("hdr_autoexposure_adapt"),
-        &crate::builtin::linked("package::auto_exposure_adapt", &[]),
+        crate::builtin::linked("package::auto_exposure_adapt", &[]),
     );
     let adapt = make_1x1_pipeline("hdr_autoexposure_adapt", adapt_layout, &adapt_shader);
     ExposurePipelines { meter, adapt }
@@ -701,7 +701,7 @@ impl HdrPipeline {
         // `hdr_tonemap` imports the shared `apply_tonemap` from the `tonemap_ops`
         // WESL module (composed here instead of source concatenation).
         let tonemap_wgsl = crate::builtin::linked("package::hdr_tonemap", &[]);
-        let tonemap_shader = ctxt.create_shader_module(Some("hdr_tonemap_shader"), &tonemap_wgsl);
+        let tonemap_shader = ctxt.create_shader_module(Some("hdr_tonemap_shader"), tonemap_wgsl);
 
         let tonemap_pipeline_layout =
             ctxt.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {

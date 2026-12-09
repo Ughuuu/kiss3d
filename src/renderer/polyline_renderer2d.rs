@@ -130,7 +130,7 @@ impl PolylineRenderer2d {
         // Load shader
         let shader = ctxt.create_shader_module(
             Some("planar_polyline_shader"),
-            &crate::builtin::linked("package::polyline2d", &[]),
+            crate::builtin::linked("package::polyline2d", &[]),
         );
 
         // Built lazily per MSAA sample count: 2D polylines render into the

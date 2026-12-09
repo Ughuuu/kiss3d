@@ -177,7 +177,7 @@ impl Loupe {
 
         let shader = ctxt.create_shader_module(
             Some("loupe_shader"),
-            &crate::builtin::linked("package::loupe", &[]),
+            crate::builtin::linked("package::loupe", &[]),
         );
 
         let vertex_buffer_layout = wgpu::VertexBufferLayout {

@@ -94,6 +94,20 @@ Thanks to all the Rustaceans for their help, and their OpenGL bindings.
 #![allow(clippy::module_inception)]
 #![allow(clippy::too_many_arguments)]
 #![allow(clippy::type_complexity)]
+#![cfg_attr(
+    target_arch = "wasm32",
+    allow(
+        clippy::arc_with_non_send_sync,
+        reason = "wgpu's handles are not Send on the web, which runs one thread"
+    )
+)]
+#![cfg_attr(
+    target_os = "android",
+    allow(
+        clippy::missing_const_for_thread_local,
+        reason = "every thread_local here is const already; Android's emulated ones read as not"
+    )
+)]
 
 #[macro_use]
 extern crate bitflags;
@@ -148,6 +162,12 @@ pub mod scene;
 #[cfg(feature = "text")]
 pub mod text;
 pub mod window;
+
+// Linked for their `wasm_js` feature alone, which the crates below need.
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+use getrandom as _;
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+use getrandom_03 as _;
 
 #[cfg(test)]
 mod shader_validity;

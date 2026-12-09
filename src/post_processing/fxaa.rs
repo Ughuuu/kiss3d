@@ -102,7 +102,7 @@ impl Fxaa {
 
         let shader = ctxt.create_shader_module(
             Some("fxaa_shader"),
-            &crate::builtin::linked("package::fxaa", &[]),
+            crate::builtin::linked("package::fxaa", &[]),
         );
 
         let vertex_buffer_layout = wgpu::VertexBufferLayout {

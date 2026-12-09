@@ -64,7 +64,7 @@ impl Grayscales {
         // Load shader
         let shader = ctxt.create_shader_module(
             Some("grayscales_shader"),
-            &crate::builtin::linked("package::grayscales", &[]),
+            crate::builtin::linked("package::grayscales", &[]),
         );
 
         // Vertex buffer layout

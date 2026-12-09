@@ -121,7 +121,7 @@ impl SobelEdgeHighlight {
         // Load shader
         let shader = ctxt.create_shader_module(
             Some("sobel_shader"),
-            &crate::builtin::linked("package::sobel", &[]),
+            crate::builtin::linked("package::sobel", &[]),
         );
 
         // Vertex buffer layout

@@ -191,7 +191,7 @@ impl Ssr {
         // The downsample shader uses only a texture + sampler (no uniform).
         let downsample_shader = ctxt.create_shader_module(
             Some("ssr_downsample"),
-            &crate::builtin::linked("package::env_downsample", &[]),
+            crate::builtin::linked("package::env_downsample", &[]),
         );
         let downsample_layout = ctxt.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("ssr_downsample_layout"),
@@ -217,7 +217,7 @@ impl Ssr {
         // SSR params + sampler + uniform. `ssr` imports the shared equirect mapping
         // + analytic env-BRDF from the `pbr_env` WESL module.
         let ssr_shader =
-            ctxt.create_shader_module(Some("ssr"), &crate::builtin::linked("package::ssr", &[]));
+            ctxt.create_shader_module(Some("ssr"), crate::builtin::linked("package::ssr", &[]));
         let ssr_layout = make_layout("ssr_layout", 6);
         // Additive blend so the SSR delta adds onto the resolved scene; the COLOR
         // write mask leaves alpha untouched.

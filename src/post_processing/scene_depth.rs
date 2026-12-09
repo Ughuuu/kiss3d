@@ -36,7 +36,7 @@ impl SceneDepth {
         });
         let shader = ctxt.create_shader_module(
             Some("scene_depth_shader"),
-            &crate::builtin::linked("package::depth_resolve", &[]),
+            crate::builtin::linked("package::depth_resolve", &[]),
         );
         SceneDepth {
             layout,

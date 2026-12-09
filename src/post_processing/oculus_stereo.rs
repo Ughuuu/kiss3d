@@ -102,7 +102,7 @@ impl OculusStereo {
         // Load shader
         let shader = ctxt.create_shader_module(
             Some("oculus_shader"),
-            &crate::builtin::linked("package::oculus", &[]),
+            crate::builtin::linked("package::oculus", &[]),
         );
 
         // Vertex buffer layout

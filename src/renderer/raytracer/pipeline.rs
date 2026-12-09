@@ -90,7 +90,7 @@ impl PathTracePipeline {
         // gates the `enable wgpu_ray_query;` directive in the kernel.
         let hardware = matches!(backend, RayBackend::Hardware);
         let source = crate::builtin::linked("package::rt_kernel", &[("hardware", hardware)]);
-        let shader = ctxt.create_shader_module(Some("rt_path_tracer"), &source);
+        let shader = ctxt.create_shader_module(Some("rt_path_tracer"), source);
 
         let group0_layout = ctxt.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("rt_group0_layout"),
