@@ -11,7 +11,6 @@ use crate::scene::sprite::SpriteSheet;
 use crate::scene::{Blend2d, Border, Object2d};
 use glamx::{Pose2, Rot2, Vec2};
 use std::cell::{Ref, RefCell, RefMut};
-use std::f32;
 use std::path::Path;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
@@ -344,7 +343,7 @@ impl SceneNode2d {
         let mut circle_ids = Vec::new();
 
         for i in 0..nsubdiv {
-            let ang = (i as f32) / (nsubdiv as f32) * f32::consts::TAU;
+            let ang = (i as f32) / (nsubdiv as f32) * std::f32::consts::TAU;
             circle_vtx.push(Vec2::new(ang.cos(), ang.sin()) * r);
             circle_ids.push([
                 0,
@@ -378,7 +377,7 @@ impl SceneNode2d {
                 let nsamples = 50;
 
                 for i in 0..=nsamples {
-                    let ang = (i as f32) / (nsamples as f32) * f32::consts::PI;
+                    let ang = (i as f32) / (nsamples as f32) * std::f32::consts::PI;
                     capsule_vtx.push(Vec2::new(ang.cos() * r, ang.sin() * r + h / 2.0));
                     capsule_ids.push([
                         0,
@@ -388,7 +387,7 @@ impl SceneNode2d {
                 }
 
                 for i in nsamples..=nsamples * 2 {
-                    let ang = (i as f32) / (nsamples as f32) * f32::consts::PI;
+                    let ang = (i as f32) / (nsamples as f32) * std::f32::consts::PI;
                     capsule_vtx.push(Vec2::new(ang.cos() * r, ang.sin() * r - h / 2.0));
                     capsule_ids.push([
                         0,
@@ -422,7 +421,7 @@ impl SceneNode2d {
         let mut capsule_ids = Vec::new();
 
         for i in 0..=nsubdiv {
-            let ang = (i as f32) / (nsubdiv as f32) * f32::consts::PI;
+            let ang = (i as f32) / (nsubdiv as f32) * std::f32::consts::PI;
             capsule_vtx.push(Vec2::new(ang.cos() * r, ang.sin() * r + h / 2.0));
             capsule_ids.push([
                 0,
@@ -432,7 +431,7 @@ impl SceneNode2d {
         }
 
         for i in nsubdiv..=nsubdiv * 2 {
-            let ang = (i as f32) / (nsubdiv as f32) * f32::consts::PI;
+            let ang = (i as f32) / (nsubdiv as f32) * std::f32::consts::PI;
             capsule_vtx.push(Vec2::new(ang.cos() * r, ang.sin() * r - h / 2.0));
             capsule_ids.push([
                 0,

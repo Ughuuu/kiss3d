@@ -58,6 +58,48 @@ impl Window {
         self.canvas.wait_events(timeout)
     }
 
+    /// [`Self::wait_events`], drawing each time the window changes size
+    /// meanwhile: AppKit and Windows hold the pump through a drag on the
+    /// window's edge until the button comes up, and a frame `draw` draws is the
+    /// only one until then. It reads what was heard so far, and asks for no
+    /// pump of its own. A resize to the size drawn already draws nothing. An app pumping this way before each frame turns
+    /// [`Self::set_polls_in_render`] off, or a drag a poll inside a frame
+    /// starts draws nothing.
+    pub fn wait_events_drawing(
+        &mut self,
+        timeout: Option<std::time::Duration>,
+        draw: &mut dyn FnMut(&mut Self),
+    ) -> bool {
+        let queued = std::mem::take(&mut self.events_queued);
+        let timeout = if queued {
+            Some(std::time::Duration::ZERO)
+        } else {
+            timeout
+        };
+        let (timeout, owed) = self.canvas.before_pump(timeout);
+        #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+        let pumped = super::wgpu_canvas::pump_loop(timeout, &mut || {
+            let drawn = self.size();
+            self.canvas.drain_events();
+            if self.size() != drawn {
+                draw(self);
+            }
+        });
+        #[cfg(any(target_arch = "wasm32", target_os = "ios"))]
+        let pumped = {
+            let _ = (timeout, draw);
+            false
+        };
+        queued | owed | pumped | self.canvas.drain_events()
+    }
+
+    /// Whether [`render`](Self::render) polls the window system before it
+    /// draws, as it does unless told: an app that pumps through
+    /// [`Self::wait_events_drawing`] before each frame turns it off.
+    pub fn set_polls_in_render(&mut self, polls: bool) {
+        self.polls_in_render = polls;
+    }
+
     /// What a screen reader asked since the last call: a reader arriving or
     /// leaving, or asking something of a node. Read between frames; an empty answer
     /// is all a window pays until one asks, and only one opened with
@@ -138,7 +180,14 @@ impl Window {
         }
 
         unhandled_events.borrow_mut().clear();
-        self.events_queued = self.canvas.poll_events();
+        // Not polling, render still hands over what a pump heard, a window
+        // change made in this frame's own turn among it, so the frame is
+        // drawn at the size it left.
+        self.events_queued = if self.polls_in_render {
+            self.canvas.poll_events()
+        } else {
+            self.canvas.drain_events()
+        };
         let ime = self.canvas.take_ime_events();
         #[cfg(feature = "egui")]
         for event in &ime {

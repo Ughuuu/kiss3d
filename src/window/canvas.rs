@@ -116,6 +116,20 @@ impl Canvas {
         self.canvas.wait_events(timeout)
     }
 
+    /// The wait a pump may take, and whether a frame is owed before it.
+    pub(super) fn before_pump(
+        &mut self,
+        timeout: Option<std::time::Duration>,
+    ) -> (Option<std::time::Duration>, bool) {
+        self.canvas.before_pump(timeout)
+    }
+
+    /// Hand over what the pumps heard since the last drain. Answers whether
+    /// anything arrived.
+    pub(super) fn drain_events(&mut self) -> bool {
+        self.canvas.drain_events()
+    }
+
     /// What ends a [`Self::wait_events`] from another thread.
     pub fn waker(&self) -> Option<super::Waker> {
         self.canvas.waker()

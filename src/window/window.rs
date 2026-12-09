@@ -64,6 +64,9 @@ pub struct Window {
     /// has not read yet. `wait_events` answers at once while it is set: the
     /// window system only reports what arrives after them.
     pub(super) events_queued: bool,
+    /// Whether `render` polls the window system before it draws; see
+    /// [`Window::set_polls_in_render`].
+    pub(super) polls_in_render: bool,
     pub(super) ime_events: Rc<RefCell<Vec<crate::event::ImeEvent>>>,
     /// Made on the first frame a material asks; remade when the film resizes.
     pub(super) screen_2d: Option<ScreenCopy2d>,
@@ -1330,6 +1333,7 @@ impl Window {
             events: Rc::new(event_receive),
             unhandled_events: Rc::new(RefCell::new(Vec::new())),
             events_queued: false,
+            polls_in_render: true,
             ime_events: Rc::new(RefCell::new(Vec::new())),
             screen_2d: None,
             ambient_intensity: 0.2,
@@ -1428,6 +1432,7 @@ impl Window {
             events: Rc::new(event_receive),
             unhandled_events: Rc::new(RefCell::new(Vec::new())),
             events_queued: false,
+            polls_in_render: true,
             ime_events: Rc::new(RefCell::new(Vec::new())),
             screen_2d: None,
             ambient_intensity: 0.2,

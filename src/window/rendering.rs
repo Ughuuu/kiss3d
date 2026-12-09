@@ -2387,4 +2387,3 @@ async fn next_animation_frame() {
         let _ = receiver.await;
     }
 }
-

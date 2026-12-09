@@ -91,6 +91,13 @@ thread_local! {
     static EVENT_LOOP: RefCell<Option<EventLoop<()>>> = const { RefCell::new(None) };
 }
 
+#[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
+thread_local! {
+    /// Window changes a frame drawn inside a pump asked for: they run in a
+    /// turn of their own once that pump returns.
+    static DEFERRED: RefCell<Vec<Box<dyn FnOnce()>>> = const { RefCell::new(Vec::new()) };
+}
+
 /// Ends a [`WgpuCanvas::wait_events`] from any thread.
 #[derive(Clone, Debug)]
 pub struct Waker(
@@ -110,7 +117,10 @@ impl Waker {
 pub(crate) fn loop_waker() -> Option<Waker> {
     #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
     {
-        EVENT_LOOP.with(|cell| cell.borrow().as_ref().map(|el| Waker(el.create_proxy())))
+        EVENT_LOOP.with(|cell| {
+            let event_loop = cell.try_borrow().ok()?;
+            event_loop.as_ref().map(|el| Waker(el.create_proxy()))
+        })
     }
     #[cfg(any(target_arch = "wasm32", target_os = "ios"))]
     {
@@ -170,6 +180,98 @@ fn one_turn<T>(event_loop: &mut EventLoop<()>, with: impl FnOnce(&ActiveEventLoo
             return answer;
         }
     }
+}
+
+/// One pump of the loop kiss3d owns, waiting up to `timeout`: what it hears
+/// goes where every pump's does, and `resized` runs each time a window
+/// changes size meanwhile. Answers whether anything arrived. A pump asked for
+/// by a frame `resized` draws, inside this one, does nothing.
+#[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+pub(crate) fn pump_loop(timeout: Option<std::time::Duration>, resized: &mut dyn FnMut()) -> bool {
+    use winit::platform::pump_events::EventLoopExtPumpEvents;
+
+    struct EventCollector<'a> {
+        arrived: bool,
+        resized: &'a mut dyn FnMut(),
+    }
+
+    impl ApplicationHandler for EventCollector<'_> {
+        fn resumed(&mut self, _event_loop: &ActiveEventLoop) {
+            // Only Android acts on these: its surface dies with the
+            // activity. Desktop delivers a Resumed at startup and
+            // nothing on minimize, so there is nothing to do there.
+            #[cfg(target_os = "android")]
+            LIFECYCLE_EVENTS.with(|events| {
+                events.borrow_mut().push(LifecycleEvent::Resumed);
+            });
+        }
+
+        #[cfg(target_os = "android")]
+        fn suspended(&mut self, _event_loop: &ActiveEventLoop) {
+            LIFECYCLE_EVENTS.with(|events| {
+                events.borrow_mut().push(LifecycleEvent::Suspended);
+            });
+        }
+
+        fn memory_warning(&mut self, _event_loop: &ActiveEventLoop) {
+            push_lifecycle(LifecycleEvent::LowMemory);
+        }
+
+        fn window_event(
+            &mut self,
+            _event_loop: &ActiveEventLoop,
+            window_id: winit::window::WindowId,
+            event: WinitWindowEvent,
+        ) {
+            self.arrived = true;
+            let resized = matches!(event, WinitWindowEvent::Resized(_));
+            collect_window_event(window_id, event);
+            // AppKit and Windows hold the pump through a drag on the window's
+            // edge until the button comes up: a frame drawn from here is the
+            // only one until then.
+            if resized {
+                log::debug!("the window resized inside a pump");
+                (self.resized)();
+            }
+        }
+
+        fn user_event(&mut self, _event_loop: &ActiveEventLoop, _event: ()) {
+            self.arrived = true;
+        }
+
+        fn device_event(
+            &mut self,
+            _event_loop: &ActiveEventLoop,
+            _device_id: winit::event::DeviceId,
+            event: winit::event::DeviceEvent,
+        ) {
+            if let winit::event::DeviceEvent::MouseMotion { delta } = event {
+                RAW_MOTION.with(|motion| {
+                    let (x, y) = motion.get();
+                    motion.set((x + delta.0, y + delta.1));
+                });
+            }
+        }
+    }
+
+    let pumped = EVENT_LOOP.with(|cell| {
+        let mut event_loop = cell.try_borrow_mut().ok()?;
+        let event_loop = event_loop.as_mut()?;
+        let mut collector = EventCollector {
+            arrived: false,
+            resized,
+        };
+        let _ = event_loop.pump_app_events(timeout, &mut collector);
+        Some(collector.arrived)
+    });
+    let Some(arrived) = pumped else {
+        return false;
+    };
+    #[cfg(not(target_os = "android"))]
+    for change in DEFERRED.with(|deferred| std::mem::take(&mut *deferred.borrow_mut())) {
+        with_active_loop(|_| change());
+    }
+    arrived
 }
 
 /// `attrs` asking for no more than `monitor` holds. A window that does not fit
@@ -1695,13 +1797,7 @@ impl WgpuCanvas {
     /// waits for as long as it takes. Answers whether anything arrived. The
     /// web and iOS own their loops and cannot block here, so there it polls.
     pub fn wait_events(&mut self, timeout: Option<std::time::Duration>) -> bool {
-        // Typing held back for this poll waits for nothing.
-        let held = TYPED.with(|queue| !queue.borrow().is_empty());
-        self.pump_events(if held {
-            Some(std::time::Duration::ZERO)
-        } else {
-            timeout
-        })
+        self.pump_events(timeout)
     }
 
     /// Something that ends a [`Self::wait_events`] from another thread.
@@ -1735,97 +1831,58 @@ impl WgpuCanvas {
         if self.window.is_none() {
             return false;
         }
-        let mut arrived = false;
+        let (timeout, owed) = self.before_pump(timeout);
+        // iOS never pumps: winit owns the loop there (see `window::ios`) and
+        // feeds `collect_window_event` itself, so only the drain runs.
+        #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+        let pumped = pump_loop(timeout, &mut || {});
         #[cfg(any(target_arch = "wasm32", target_os = "ios"))]
-        let _ = timeout;
+        let pumped = {
+            let _ = timeout;
+            false
+        };
+        owed | pumped | self.drain_events()
+    }
+
+    /// The wait a pump may take, and whether a frame is owed before it.
+    pub(crate) fn before_pump(
+        &mut self,
+        timeout: Option<std::time::Duration>,
+    ) -> (Option<std::time::Duration>, bool) {
+        // Typing held back for this poll waits for nothing.
+        let held = TYPED.with(|queue| !queue.borrow().is_empty());
+        let timeout = if held {
+            Some(std::time::Duration::ZERO)
+        } else {
+            timeout
+        };
         // AppKit resizes a window before a call returns (a zoom, a style
         // change). Made between pumps, winit drops the resize, with no handler
         // set to take it; made inside one's turn, it hands it over a pump
         // late. The size is read before each pump instead, which then does not
         // wait: a frame is owed at the new size.
         #[cfg(target_os = "macos")]
-        let timeout = if self.fit_to_window() {
+        if self.window.is_some() && self.fit_to_window() {
             log::debug!("the window changed size between pumps, unannounced");
-            arrived = true;
-            Some(std::time::Duration::ZERO)
-        } else {
-            timeout
-        };
+            return (Some(std::time::Duration::ZERO), true);
+        }
+        (timeout, false)
+    }
 
+    /// Hand over what the pumps heard since the last drain. Answers whether
+    /// anything arrived.
+    pub(crate) fn drain_events(&mut self) -> bool {
+        // A headless canvas has no window and no event loop; nothing to drain.
+        if self.window.is_none() {
+            return false;
+        }
+        // AppKit hands a resize over a pump late, or never: the size is read.
+        #[cfg(target_os = "macos")]
+        let mut arrived = self.fit_to_window();
+        #[cfg(not(target_os = "macos"))]
+        let mut arrived = false;
         #[cfg(not(target_arch = "wasm32"))]
         {
-            // iOS never pumps: winit owns the loop there (see `window::ios`)
-            // and feeds `collect_window_event` itself, so only the drain below
-            // runs. Everywhere else, pump all events into the shared storage
-            // first.
-            #[cfg(not(target_os = "ios"))]
-            {
-                use winit::platform::pump_events::EventLoopExtPumpEvents;
-
-                struct EventCollector {
-                    arrived: bool,
-                }
-
-                impl ApplicationHandler for EventCollector {
-                    fn resumed(&mut self, _event_loop: &ActiveEventLoop) {
-                        // Only Android acts on these: its surface dies with the
-                        // activity. Desktop delivers a Resumed at startup and
-                        // nothing on minimize, so there is nothing to do there.
-                        #[cfg(target_os = "android")]
-                        LIFECYCLE_EVENTS.with(|events| {
-                            events.borrow_mut().push(LifecycleEvent::Resumed);
-                        });
-                    }
-
-                    #[cfg(target_os = "android")]
-                    fn suspended(&mut self, _event_loop: &ActiveEventLoop) {
-                        LIFECYCLE_EVENTS.with(|events| {
-                            events.borrow_mut().push(LifecycleEvent::Suspended);
-                        });
-                    }
-
-                    fn memory_warning(&mut self, _event_loop: &ActiveEventLoop) {
-                        push_lifecycle(LifecycleEvent::LowMemory);
-                    }
-
-                    fn window_event(
-                        &mut self,
-                        _event_loop: &ActiveEventLoop,
-                        window_id: winit::window::WindowId,
-                        event: WinitWindowEvent,
-                    ) {
-                        self.arrived = true;
-                        collect_window_event(window_id, event);
-                    }
-
-                    fn user_event(&mut self, _event_loop: &ActiveEventLoop, _event: ()) {
-                        self.arrived = true;
-                    }
-
-                    fn device_event(
-                        &mut self,
-                        _event_loop: &ActiveEventLoop,
-                        _device_id: winit::event::DeviceId,
-                        event: winit::event::DeviceEvent,
-                    ) {
-                        if let winit::event::DeviceEvent::MouseMotion { delta } = event {
-                            RAW_MOTION.with(|motion| {
-                                let (x, y) = motion.get();
-                                motion.set((x + delta.0, y + delta.1));
-                            });
-                        }
-                    }
-                }
-
-                EVENT_LOOP.with(|event_loop_cell| {
-                    if let Some(ref mut event_loop) = *event_loop_cell.borrow_mut() {
-                        let mut collector = EventCollector { arrived: false };
-                        let _ = event_loop.pump_app_events(timeout, &mut collector);
-                        arrived = collector.arrived;
-                    }
-                });
-            }
-
             // Told to the app as window events: an app in the background is
             // an iconified window. Android: the native window lives only
             // between Resumed and Suspended, so the surface must die and be
@@ -2365,7 +2422,7 @@ impl WgpuCanvas {
 
     /// Enter or leave borderless fullscreen on the current monitor.
     pub fn set_fullscreen(&self, fullscreen: bool) {
-        self.change_window(|window| {
+        self.change_window(move |window| {
             let mode = fullscreen.then_some(winit::window::Fullscreen::Borderless(None));
             window.set_fullscreen(mode);
         });
@@ -2374,12 +2431,12 @@ impl WgpuCanvas {
     /// Run `change` on the window inside a turn of its event loop where kiss3d
     /// pumps one: winit on macOS drops an event raised while no handler is set,
     /// and a resize or a focus change raised between pumps would be lost.
-    fn change_window(&self, change: impl FnOnce(&Window)) {
+    fn change_window(&self, change: impl FnOnce(&Window) + 'static) {
         let Some(window) = &self.window else {
             return;
         };
         #[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
-        with_active_loop(|_| change(window));
+        in_turn(Arc::clone(window), change);
         #[cfg(any(target_arch = "wasm32", target_os = "ios", target_os = "android"))]
         change(window);
     }
@@ -2389,7 +2446,7 @@ impl WgpuCanvas {
     /// Falls back to borderless where the platform offers no video modes, as
     /// the web does.
     pub fn set_exclusive_fullscreen(&self, exclusive: bool) {
-        self.change_window(|window| {
+        self.change_window(move |window| {
             if exclusive {
                 window.set_fullscreen(Some(exclusive_mode(window)));
             } else {
@@ -2397,6 +2454,21 @@ impl WgpuCanvas {
             }
         });
     }
+}
+
+/// `change` on `window` in a turn of the loop. One a frame drawn inside a
+/// pump asks for finds the loop busy, and runs once that pump returns.
+#[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
+fn in_turn(window: Arc<Window>, change: impl FnOnce(&Window) + 'static) {
+    if EVENT_LOOP.with(|cell| cell.try_borrow_mut().is_err()) {
+        DEFERRED.with(|deferred| {
+            deferred
+                .borrow_mut()
+                .push(Box::new(move || change(&window)));
+        });
+        return;
+    }
+    with_active_loop(|_| change(&window));
 }
 
 /// The current monitor's largest video mode at its highest refresh rate, or
@@ -2420,7 +2492,7 @@ fn exclusive_mode(window: &Window) -> winit::window::Fullscreen {
 impl WgpuCanvas {
     /// Maximize the window, or restore it.
     pub fn set_maximized(&self, maximized: bool) {
-        self.change_window(|window| window.set_maximized(maximized));
+        self.change_window(move |window| window.set_maximized(maximized));
     }
 
     /// Whether the window is currently maximized.
