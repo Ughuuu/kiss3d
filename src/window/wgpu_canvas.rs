@@ -1738,6 +1738,19 @@ impl WgpuCanvas {
         let mut arrived = false;
         #[cfg(any(target_arch = "wasm32", target_os = "ios"))]
         let _ = timeout;
+        // AppKit resizes a window before a call returns (a zoom, a style
+        // change). Made between pumps, winit drops the resize, with no handler
+        // set to take it; made inside one's turn, it hands it over a pump
+        // late. The size is read before each pump instead, which then does not
+        // wait: a frame is owed at the new size.
+        #[cfg(target_os = "macos")]
+        let timeout = if self.fit_to_window() {
+            log::debug!("the window changed size between pumps, unannounced");
+            arrived = true;
+            Some(std::time::Duration::ZERO)
+        } else {
+            timeout
+        };
 
         #[cfg(not(target_arch = "wasm32"))]
         {
