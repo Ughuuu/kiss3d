@@ -121,6 +121,10 @@ pub(crate) fn loop_waker() -> Option<Waker> {
     }
 }
 
+#[path = "monitors.rs"]
+mod monitors;
+pub use monitors::Monitor;
+
 /// Runs `with` on the loop's `ActiveEventLoop`, which exists only inside a
 /// callback: one pump, whose window events go where every other pump's do.
 #[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
@@ -2461,18 +2465,25 @@ impl WgpuCanvas {
 /// The current monitor's largest video mode at its highest refresh rate, or
 /// borderless where the platform offers no video modes, as the web does.
 fn exclusive_mode(window: &Window) -> winit::window::Fullscreen {
-    let mode = window.current_monitor().and_then(|monitor| {
-        monitor.video_modes().max_by_key(|mode| {
-            let size = mode.size();
-            (
-                u64::from(size.width) * u64::from(size.height),
-                mode.refresh_rate_millihertz(),
-            )
-        })
+    match window.current_monitor() {
+        Some(monitor) => exclusive_on(&monitor),
+        None => winit::window::Fullscreen::Borderless(None),
+    }
+}
+
+/// `monitor`'s largest video mode at its highest refresh rate, or borderless
+/// on it where it offers none.
+fn exclusive_on(monitor: &winit::monitor::MonitorHandle) -> winit::window::Fullscreen {
+    let mode = monitor.video_modes().max_by_key(|mode| {
+        let size = mode.size();
+        (
+            u64::from(size.width) * u64::from(size.height),
+            mode.refresh_rate_millihertz(),
+        )
     });
     match mode {
         Some(mode) => winit::window::Fullscreen::Exclusive(mode),
-        None => winit::window::Fullscreen::Borderless(None),
+        None => winit::window::Fullscreen::Borderless(Some(monitor.clone())),
     }
 }
 

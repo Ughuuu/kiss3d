@@ -402,6 +402,38 @@ impl Window {
         self.canvas.set_maximized(maximized);
     }
 
+    /// Every monitor the system offers, in its order; empty where it names
+    /// none, as on a phone.
+    pub fn monitors(&self) -> Vec<crate::window::Monitor> {
+        self.canvas.monitors()
+    }
+
+    /// Where in [`Self::monitors`] the window sits.
+    pub fn current_monitor(&self) -> Option<usize> {
+        self.canvas.current_monitor()
+    }
+
+    /// Asks for an inner size in logical pixels; the system may give another,
+    /// which the next resize reports.
+    pub fn set_inner_size(&self, width: f64, height: f64) {
+        self.canvas.set_inner_size(width, height);
+    }
+
+    /// Puts the window's top left corner at `x`, `y` on the desktop, in
+    /// physical pixels.
+    ///
+    /// # Platform-specific
+    /// Ignored where the system places windows itself, as on Wayland and the web.
+    pub fn set_outer_position(&self, x: i32, y: i32) {
+        self.canvas.set_outer_position(x, y);
+    }
+
+    /// Moves the window onto monitor `index` of [`Self::monitors`]: centred
+    /// there, or fullscreen there in the mode it is fullscreen in.
+    pub fn move_to_monitor(&self, index: usize) {
+        self.canvas.move_to_monitor(index);
+    }
+
     /// Whether the window is currently maximized.
     pub fn is_maximized(&self) -> bool {
         self.canvas.is_maximized()
