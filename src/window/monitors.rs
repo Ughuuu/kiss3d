@@ -60,6 +60,13 @@ impl WgpuCanvas {
         });
     }
 
+    /// Keep the window's inner size at least `width` by `height` logical
+    /// pixels while the user resizes it; zero on either side lifts that limit.
+    pub fn set_min_inner_size(&self, width: f64, height: f64) {
+        let min = (width > 0.0 && height > 0.0).then(|| LogicalSize::new(width, height));
+        self.change_window(move |window| window.set_min_inner_size(min));
+    }
+
     /// Put the window's top left corner at `x`, `y` on the desktop, in
     /// physical pixels. Ignored where the system places windows itself, as on
     /// Wayland and the web.

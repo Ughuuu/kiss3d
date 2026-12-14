@@ -282,6 +282,11 @@ impl Canvas {
         self.canvas.set_inner_size(width, height);
     }
 
+    /// Keep the window's inner size at least this, in logical pixels.
+    pub fn set_min_inner_size(&self, width: f64, height: f64) {
+        self.canvas.set_min_inner_size(width, height);
+    }
+
     /// Put the window's top left corner on the desktop, in physical pixels.
     pub fn set_outer_position(&self, x: i32, y: i32) {
         self.canvas.set_outer_position(x, y);

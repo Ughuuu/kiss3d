@@ -419,6 +419,15 @@ impl Window {
         self.canvas.set_inner_size(width, height);
     }
 
+    /// Keeps the window's inner size at least `width` by `height` logical
+    /// pixels while the user resizes it; zero on either side lifts that limit.
+    ///
+    /// # Platform-specific
+    /// Ignored where the window is the screen, as on a phone and the web.
+    pub fn set_min_inner_size(&self, width: f64, height: f64) {
+        self.canvas.set_min_inner_size(width, height);
+    }
+
     /// Puts the window's top left corner at `x`, `y` on the desktop, in
     /// physical pixels.
     ///
