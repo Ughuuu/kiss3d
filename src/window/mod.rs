@@ -28,7 +28,7 @@ mod window_cache;
 
 #[cfg(feature = "egui")]
 pub use access::AccessEvent;
-pub use canvas::{Canvas, CanvasSetup, NumSamples};
+pub use canvas::{Canvas, CanvasSetup, GraphicsApi, NumSamples};
 #[cfg(feature = "egui")]
 pub use inspector::{Inspector, InspectorTab};
 #[cfg(target_os = "ios")]

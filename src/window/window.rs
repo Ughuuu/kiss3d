@@ -253,6 +253,26 @@ impl Window {
         self.canvas.set_vsync(enabled);
     }
 
+    /// The share of the window's pixels a side the surface is made of; 1 where
+    /// the system does not stretch a surface over its window.
+    #[inline]
+    pub fn render_scale(&self) -> f64 {
+        self.canvas.render_scale()
+    }
+
+    /// Draws at `scale` of the window's pixels a side, between a tenth and
+    /// one, and lets the system stretch the surface over the window: fewer
+    /// pixels to fill on a slow GPU, at the cost of sharpness. [`size`],
+    /// [`scale_factor`] and pointer positions are the surface's, so nothing
+    /// else changes for the caller. Taken on Metal and on Android's Vulkan.
+    ///
+    /// [`size`]: Self::size
+    /// [`scale_factor`]: Self::scale_factor
+    #[inline]
+    pub fn set_render_scale(&mut self, scale: f64) {
+        self.canvas.set_render_scale(scale);
+    }
+
     /// Gets a reference to the underlying canvas.
     ///
     /// This provides access to low-level rendering features like:

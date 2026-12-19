@@ -245,6 +245,15 @@ impl EguiRenderer {
         self.egui_ctx.egui_wants_keyboard_input()
     }
 
+    /// What the UI last drawn fills of a screen of `width` by `height` pixels:
+    /// counted from its meshes at the call, so asked for when it is wanted and
+    /// not every frame. `None` before a frame was drawn.
+    pub fn coverage(&self, width: u32, height: u32) -> Option<super::UiCoverage> {
+        let (ppp, primitives) = self.primitives.as_ref()?;
+        let size = [width as f32 / ppp, height as f32 / ppp];
+        Some(super::ui_coverage::coverage(primitives, size))
+    }
+
     /// Actually renders the UI.
     /// Record this frame's UI into `encoder`, in one pass on `target`. A frame
     /// of UI alone clears in that pass: a pass that only cleared is a

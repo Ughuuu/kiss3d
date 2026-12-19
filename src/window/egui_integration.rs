@@ -491,6 +491,13 @@ impl Window {
         }
     }
 
+    /// What the UI last drawn fills of the window, in screens, with its
+    /// triangles and draw calls: counted at the call, for a tool that asks.
+    pub fn ui_coverage(&self) -> Option<crate::renderer::UiCoverage> {
+        let (width, height) = self.canvas.size();
+        self.egui_context.renderer.coverage(width, height)
+    }
+
     /// Whether the UI built by one frame's [`Self::draw_ui`] calls is drawn
     /// again on the frames that make none. Off by default.
     ///

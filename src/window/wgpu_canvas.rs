@@ -641,6 +641,9 @@ pub struct WgpuCanvas {
     window_id: Option<winit::window::WindowId>,
     surface: Option<wgpu::Surface<'static>>,
     surface_config: wgpu::SurfaceConfiguration,
+    /// The share of the window's pixels a side the surface is made of, as
+    /// asked: see [`WgpuCanvas::set_render_scale`].
+    render_scale: f64,
     cursor_pos: Option<(f64, f64)>,
     held: Held,
     /// Whether a grab holds the cursor, so motion is read raw.
@@ -921,13 +924,13 @@ impl WgpuCanvas {
                 }
             };
 
-            #[cfg(target_os = "android")]
-            let picked = match request(wgpu::Backends::VULKAN).await {
-                Some(picked) => Some(picked),
-                None => request(wgpu::Backends::GL).await,
-            };
-            #[cfg(not(target_os = "android"))]
-            let picked = request(wgpu::Backends::all()).await;
+            let mut picked = None;
+            for backends in backends_in_order(canvas_setup.graphics) {
+                picked = request(backends).await;
+                if picked.is_some() {
+                    break;
+                }
+            }
 
             let (instance, surface, adapter) =
                 picked.expect("Failed to create a surface and find an adapter for it");
@@ -1339,6 +1342,7 @@ impl WgpuCanvas {
             window_id: Some(window_id),
             surface: Some(surface),
             surface_config,
+            render_scale: 1.0,
             cursor_pos: None,
             held: Held::default(),
             cursor_held: std::cell::Cell::new(false),
@@ -1468,6 +1472,7 @@ impl WgpuCanvas {
             window_id: None,
             surface: None,
             surface_config,
+            render_scale: 1.0,
             cursor_pos: None,
             held: Held::default(),
             cursor_held: std::cell::Cell::new(false),
@@ -1570,6 +1575,7 @@ impl WgpuCanvas {
         let Some(size) = self.window.as_deref().map(drawable_size) else {
             return false;
         };
+        let size = scaled(size, self.render_scale());
         let current = (self.surface_config.width, self.surface_config.height);
         if size.width == 0 || size.height == 0 || (size.width, size.height) == current {
             return false;
@@ -1935,6 +1941,7 @@ impl WgpuCanvas {
             for event in events {
                 match event {
                     PendingEvent::WindowEvent(we) => {
+                        let we = self.in_surface_pixels(we);
                         self.note(&we);
                         // Winit reports modifiers separately from the events they apply to,
                         // so the mask is stamped in here, once the preceding
@@ -1951,7 +1958,8 @@ impl WgpuCanvas {
                         self.held.set_key(key, action);
                     }
                     PendingEvent::CursorPos(x, y) => {
-                        self.cursor_pos = Some((x, y));
+                        let scale = self.render_scale();
+                        self.cursor_pos = Some((x * scale, y * scale));
                     }
                     PendingEvent::Modifiers(m) => {
                         self.modifiers_state = m;
@@ -2285,10 +2293,90 @@ impl WgpuCanvas {
     }
 
     /// The scale factor.
+    ///
+    /// Surface pixels a logical point, so a surface drawn at a
+    /// [`render_scale`](Self::render_scale) reports the display's scale times
+    /// it, and what is laid out in points keeps its size on the screen.
     pub fn scale_factor(&self) -> f64 {
         self.window
             .as_ref()
-            .map_or(1.0, |window| window.scale_factor())
+            .map_or(1.0, |window| window.scale_factor() * self.render_scale())
+    }
+
+    /// Make the surface of `scale` of the window's pixels a side and let the
+    /// system stretch it over the window: a quarter fewer a side is near half
+    /// the pixels a frame fills. Sizes, the scale factor and pointer positions
+    /// are the surface's from then on, so a caller reads one pixel space.
+    ///
+    /// Taken where the system stretches a surface to its window, which is
+    /// Vulkan on Android and Metal; elsewhere the surface must be the
+    /// window's size and [`render_scale`](Self::render_scale) stays 1. Held
+    /// between a tenth and one.
+    pub fn set_render_scale(&mut self, scale: f64) {
+        let scale = if scale.is_finite() {
+            scale.clamp(0.1, 1.0)
+        } else {
+            1.0
+        };
+        if (scale - self.render_scale).abs() < f64::EPSILON {
+            return;
+        }
+        let before = self.scale_factor();
+        self.render_scale = scale;
+        if scale < 1.0 && !self.stretches() {
+            log::warn!(
+                "a render scale of {scale} is not taken here: the surface is its window's size"
+            );
+        }
+        self.fit_to_window();
+        let after = self.scale_factor();
+        if (after - before).abs() > f64::EPSILON {
+            let _ = self.out_events.send(WindowEvent::ScaleFactor(after));
+        }
+    }
+
+    /// The share of the window's pixels a side the surface is made of: what
+    /// was asked where the system stretches a surface, and 1 elsewhere.
+    pub fn render_scale(&self) -> f64 {
+        if self.stretches() {
+            self.render_scale
+        } else {
+            1.0
+        }
+    }
+
+    /// Whether the system stretches a surface smaller than its window over
+    /// it. Vulkan on Android and Metal do; an OpenGL ES surface on Android is
+    /// its window's buffers, and a desktop Vulkan or DirectX swapchain must
+    /// match its window.
+    fn stretches(&self) -> bool {
+        if self.surface.is_none() || !Context::is_initialized() {
+            return false;
+        }
+        match Context::get().adapter.get_info().backend {
+            wgpu::Backend::Metal => true,
+            wgpu::Backend::Vulkan => cfg!(target_os = "android"),
+            _ => false,
+        }
+    }
+
+    /// A window event's positions and scale in the surface's pixels.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn in_surface_pixels(&self, event: WindowEvent) -> WindowEvent {
+        let scale = self.render_scale();
+        if (scale - 1.0).abs() < f64::EPSILON {
+            return event;
+        }
+        match event {
+            WindowEvent::CursorPos(x, y, modifiers) => {
+                WindowEvent::CursorPos(x * scale, y * scale, modifiers)
+            }
+            WindowEvent::Touch(id, x, y, action, modifiers) => {
+                WindowEvent::Touch(id, x * scale, y * scale, action, modifiers)
+            }
+            WindowEvent::ScaleFactor(factor) => WindowEvent::ScaleFactor(factor * scale),
+            other => other,
+        }
     }
 
     /// The refresh rate of the display the window is on, in hertz, where the
@@ -2591,14 +2679,14 @@ impl WgpuCanvas {
             let Some((_, height, [_, _, _, bottom])) = self.android_content() else {
                 return 0.0;
             };
-            android_keyboard(height, height - bottom)
+            android_keyboard(height, height - bottom) * self.render_scale() as f32
         }
         #[cfg(target_os = "ios")]
         {
             let Some(window) = &self.window else {
                 return 0.0;
             };
-            (super::ios::keyboard_height(window) * window.scale_factor()) as f32
+            (super::ios::keyboard_height(window) * self.scale_factor()) as f32
         }
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         {
@@ -2620,14 +2708,15 @@ impl WgpuCanvas {
             // Read here too, so the bar's share is learnt whether or not the
             // app asks for the keyboard's.
             let bar = covered - android_keyboard(height, covered) as i32;
-            [left, top, width - right, bar].map(|inset| inset.max(0) as f32)
+            let scale = self.render_scale() as f32;
+            [left, top, width - right, bar].map(|inset| inset.max(0) as f32 * scale)
         }
         #[cfg(target_os = "ios")]
         {
             let Some(window) = &self.window else {
                 return [0.0; 4];
             };
-            let scale = window.scale_factor();
+            let scale = self.scale_factor();
             super::ios::safe_area(window).map(|points| (points * scale) as f32)
         }
         #[cfg(not(any(target_os = "ios", target_os = "android")))]
@@ -2678,6 +2767,9 @@ impl WgpuCanvas {
     /// Where the text being composed sits, in physical pixels, so the system's
     /// candidate window opens beside it rather than in a corner.
     pub fn set_ime_cursor_area(&self, x: f64, y: f64, width: f64, height: f64) {
+        // The system places it in the window's pixels.
+        let scale = self.render_scale();
+        let (x, y, width, height) = (x / scale, y / scale, width / scale, height / scale);
         #[cfg(target_os = "ios")]
         if let Some(window) = &self.window {
             super::ios::set_caret(window, x, y, width, height);
@@ -2697,7 +2789,9 @@ impl WgpuCanvas {
     /// Set the cursor position.
     pub fn set_cursor_position(&self, x: f64, y: f64) {
         if let Some(window) = &self.window {
-            let _ = window.set_cursor_position(winit::dpi::PhysicalPosition::new(x, y));
+            let scale = self.render_scale();
+            let at = winit::dpi::PhysicalPosition::new(x / scale, y / scale);
+            let _ = window.set_cursor_position(at);
         }
     }
 
@@ -3644,6 +3738,36 @@ fn canvas_layout_size(window: &winit::window::Window) -> Option<winit::dpi::Phys
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let height = (f64::from(canvas.client_height()) * scale).round() as u32;
     (width > 0 && height > 0).then_some(winit::dpi::PhysicalSize::new(width, height))
+}
+
+/// The backends to ask for an adapter, first to last. Android asks one at a
+/// time (see `WgpuCanvas::open`), Vulkan first unless OpenGL ES is asked for;
+/// elsewhere one instance tries every backend, or the asked one and then all.
+fn backends_in_order(asked: super::canvas::GraphicsApi) -> Vec<wgpu::Backends> {
+    use super::canvas::GraphicsApi;
+    if cfg!(target_os = "android") {
+        return match asked {
+            GraphicsApi::OpenGl => vec![wgpu::Backends::GL, wgpu::Backends::VULKAN],
+            GraphicsApi::Auto | GraphicsApi::Vulkan => {
+                vec![wgpu::Backends::VULKAN, wgpu::Backends::GL]
+            }
+        };
+    }
+    match asked {
+        GraphicsApi::Auto => vec![wgpu::Backends::all()],
+        GraphicsApi::Vulkan => vec![wgpu::Backends::VULKAN, wgpu::Backends::all()],
+        GraphicsApi::OpenGl => vec![wgpu::Backends::GL, wgpu::Backends::all()],
+    }
+}
+
+/// `size` drawn at `scale` of its pixels, never less than one a side.
+fn scaled(size: winit::dpi::PhysicalSize<u32>, scale: f64) -> winit::dpi::PhysicalSize<u32> {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let of = |side: u32| ((f64::from(side) * scale).round() as u32).max(1);
+    if size.width == 0 || size.height == 0 {
+        return size;
+    }
+    winit::dpi::PhysicalSize::new(of(size.width), of(size.height))
 }
 
 /// The device pixels the window's surface covers. iOS's `inner_size` is the

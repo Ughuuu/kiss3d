@@ -27,6 +27,21 @@ impl NumSamples {
     }
 }
 
+/// Which graphics API a window's first surface is made on, where a platform
+/// offers more than one.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum GraphicsApi {
+    /// The platform's first choice, and the next where that one has no
+    /// adapter: Vulkan before OpenGL ES on Android.
+    #[default]
+    Auto,
+    /// Vulkan, where the platform has it.
+    Vulkan,
+    /// OpenGL or OpenGL ES, where the platform has it.
+    OpenGl,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 /// Canvas options.
@@ -60,6 +75,11 @@ pub struct CanvasSetup {
     /// `egui` feature, and does nothing on the web or on a headless window.
     #[cfg_attr(feature = "serde", serde(default))]
     pub accessible: bool,
+    /// The graphics API asked for. One the platform lacks, or that finds no
+    /// adapter, falls back to the others the platform has. Read when the
+    /// first window opens; later windows share its device.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub graphics: GraphicsApi,
 }
 
 impl Default for CanvasSetup {
@@ -70,6 +90,7 @@ impl Default for CanvasSetup {
             canvas_id: "canvas".to_string(),
             required_features: wgpu::Features::empty(),
             accessible: false,
+            graphics: GraphicsApi::Auto,
         }
     }
 }
@@ -216,9 +237,20 @@ impl Canvas {
         self.canvas.cursor_pos()
     }
 
-    /// The scale factor.
+    /// The scale factor: surface pixels a logical point.
     pub fn scale_factor(&self) -> f64 {
         self.canvas.scale_factor()
+    }
+
+    /// The share of the window's pixels a side the surface is made of.
+    pub fn render_scale(&self) -> f64 {
+        self.canvas.render_scale()
+    }
+
+    /// Makes the surface of `scale` of the window's pixels a side, stretched
+    /// over the window by the system, where it does that.
+    pub fn set_render_scale(&mut self, scale: f64) {
+        self.canvas.set_render_scale(scale)
     }
 
     /// The refresh rate of the display the window is on, in hertz, where the
