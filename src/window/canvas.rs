@@ -247,6 +247,11 @@ impl Canvas {
         self.canvas.render_scale()
     }
 
+    /// Whether a render scale under 1 is taken here.
+    pub fn stretches(&self) -> bool {
+        self.canvas.stretches()
+    }
+
     /// Makes the surface of `scale` of the window's pixels a side, stretched
     /// over the window by the system, where it does that.
     pub fn set_render_scale(&mut self, scale: f64) {

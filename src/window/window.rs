@@ -260,6 +260,14 @@ impl Window {
         self.canvas.render_scale()
     }
 
+    /// Whether the system stretches this window's surface over it, so
+    /// [`set_render_scale`](Self::set_render_scale) is taken: Metal and
+    /// Android's Vulkan.
+    #[inline]
+    pub fn stretches(&self) -> bool {
+        self.canvas.stretches()
+    }
+
     /// Draws at `scale` of the window's pixels a side, between a tenth and
     /// one, and lets the system stretch the surface over the window: fewer
     /// pixels to fill on a slow GPU, at the cost of sharpness. [`size`],

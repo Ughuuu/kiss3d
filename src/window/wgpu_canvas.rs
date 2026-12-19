@@ -2355,6 +2355,12 @@ impl WgpuCanvas {
         }
     }
 
+    /// Whether the system stretches this window's surface over it, so a
+    /// [`render_scale`](Self::render_scale) under 1 is taken.
+    pub fn stretches(&self) -> bool {
+        self.stretched
+    }
+
     /// A window event's positions and scale in the surface's pixels.
     #[cfg(not(target_arch = "wasm32"))]
     fn in_surface_pixels(&self, event: WindowEvent) -> WindowEvent {
