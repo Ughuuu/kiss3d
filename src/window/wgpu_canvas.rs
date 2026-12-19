@@ -644,6 +644,9 @@ pub struct WgpuCanvas {
     /// The share of the window's pixels a side the surface is made of, as
     /// asked: see [`WgpuCanvas::set_render_scale`].
     render_scale: f64,
+    /// Whether the system stretches this window's surface over it
+    /// ([`system_stretches`]): asked once, of the adapter the window opened on.
+    stretched: bool,
     cursor_pos: Option<(f64, f64)>,
     held: Held,
     /// Whether a grab holds the cursor, so motion is read raw.
@@ -1343,6 +1346,7 @@ impl WgpuCanvas {
             surface: Some(surface),
             surface_config,
             render_scale: 1.0,
+            stretched: system_stretches(),
             cursor_pos: None,
             held: Held::default(),
             cursor_held: std::cell::Cell::new(false),
@@ -1473,6 +1477,7 @@ impl WgpuCanvas {
             surface: None,
             surface_config,
             render_scale: 1.0,
+            stretched: false,
             cursor_pos: None,
             held: Held::default(),
             cursor_held: std::cell::Cell::new(false),
@@ -2328,7 +2333,7 @@ impl WgpuCanvas {
         }
         let before = self.scale_factor();
         self.render_scale = scale;
-        if scale < 1.0 && !self.stretches() {
+        if scale < 1.0 && !self.stretched {
             log::warn!(
                 "a render scale of {scale} is not taken here: the surface is its window's size"
             );
@@ -2343,25 +2348,10 @@ impl WgpuCanvas {
     /// The share of the window's pixels a side the surface is made of: what
     /// was asked where the system stretches a surface, and 1 elsewhere.
     pub fn render_scale(&self) -> f64 {
-        if self.stretches() {
+        if self.stretched {
             self.render_scale
         } else {
             1.0
-        }
-    }
-
-    /// Whether the system stretches a surface smaller than its window over
-    /// it. Vulkan on Android and Metal do; an OpenGL ES surface on Android is
-    /// its window's buffers, and a desktop Vulkan or DirectX swapchain must
-    /// match its window.
-    fn stretches(&self) -> bool {
-        if self.surface.is_none() || !Context::is_initialized() {
-            return false;
-        }
-        match Context::get().adapter.get_info().backend {
-            wgpu::Backend::Metal => true,
-            wgpu::Backend::Vulkan => cfg!(target_os = "android"),
-            _ => false,
         }
     }
 
@@ -2378,6 +2368,9 @@ impl WgpuCanvas {
             }
             WindowEvent::Touch(id, x, y, action, modifiers) => {
                 WindowEvent::Touch(id, x * scale, y * scale, action, modifiers)
+            }
+            WindowEvent::Scroll(x, y, modifiers) => {
+                WindowEvent::Scroll(x * scale, y * scale, modifiers)
             }
             WindowEvent::ScaleFactor(factor) => WindowEvent::ScaleFactor(factor * scale),
             other => other,
@@ -3762,6 +3755,18 @@ fn backends_in_order(asked: super::canvas::GraphicsApi) -> Vec<wgpu::Backends> {
         GraphicsApi::Auto => vec![wgpu::Backends::all()],
         GraphicsApi::Vulkan => vec![wgpu::Backends::VULKAN, wgpu::Backends::all()],
         GraphicsApi::OpenGl => vec![wgpu::Backends::GL, wgpu::Backends::all()],
+    }
+}
+
+/// Whether the system stretches a surface smaller than its window over it.
+/// Vulkan on Android and Metal do; an OpenGL ES surface on Android is its
+/// window's buffers, and a desktop Vulkan or DirectX swapchain must match its
+/// window.
+fn system_stretches() -> bool {
+    match Context::get().adapter.get_info().backend {
+        wgpu::Backend::Metal => true,
+        wgpu::Backend::Vulkan => cfg!(target_os = "android"),
+        _ => false,
     }
 }
 
