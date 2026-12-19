@@ -2,7 +2,7 @@
 
 pub use self::dof::{DepthOfFieldMode, Dof, DofSettings};
 #[cfg(feature = "egui")]
-pub use self::egui_renderer::EguiRenderer;
+pub use self::egui_renderer::{EguiRenderer, UiTarget};
 pub use self::ibl::EnvironmentMap;
 pub use self::point_renderer2d::PointRenderer2d;
 pub use self::point_renderer3d::PointRenderer3d;

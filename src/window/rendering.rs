@@ -339,6 +339,7 @@ impl Window {
                 None => return self.finish_undrawn_frame(camera, Some(camera_2d)).await,
             }
         };
+        let cpu_acquire = cpu.elapsed();
 
         // Read the size only now: while retrying, a pending resize event may
         // have been processed and the surface reconfigured.
@@ -459,8 +460,17 @@ impl Window {
             && self.hdr.settings().is_plain();
 
         // Clear the render target at the start of the frame: the film and its
-        // depth, or the output itself when the film is skipped.
-        {
+        // depth, or the output itself when the film is skipped. A frame of UI
+        // alone leaves the clear to the UI's own pass.
+        let ui_clear = if self.ui_draws_first(straight) {
+            Some(crate::post_processing::HdrSettings::plain_color(
+                self.background,
+                force_opaque,
+            ))
+        } else {
+            None
+        };
+        if ui_clear.is_none() {
             let bg = self.background;
             let (clear_view, clear) = if straight {
                 (
@@ -1595,27 +1605,23 @@ impl Window {
                 .render(w as f32, h as f32, &mut context_2d_encoder);
         }
 
+        // The UI, over everything else and in the frame's own encoder: one
+        // submit a frame.
+        #[cfg(feature = "egui")]
+        let cpu_ui = self.record_ui(&mut encoder, &frame_view, ui_clear, (w, h));
+        #[cfg(not(feature = "egui"))]
+        let cpu_ui = {
+            let _ = ui_clear;
+            std::time::Duration::ZERO
+        };
+
         // Resolve the GPU timestamp queries into a readback buffer before submit.
         self.gpu_timer.resolve(&mut encoder);
 
-        // Submit the main command buffer (CPU-timed) and kick off the async
+        // Submit the frame's command buffer (CPU-timed) and kick off the async
         // timestamp readback.
         let (_, cpu_submit) = CpuTimer::time(|| ctxt.submit(std::iter::once(encoder.finish())));
         self.gpu_timer.after_submit();
-
-        // Render egui if enabled (uses its own command encoder and submits it)
-        #[cfg(feature = "egui")]
-        {
-            // Close the pass opened by any draw_ui/draw_inspector calls this
-            // frame so all their shapes are tessellated together.
-            self.finish_egui_pass();
-            // What the pass laid out in, zoom included, not the display's own
-            // scale: tessellation and the screen descriptor both want points.
-            let ppp = self.egui_pixels_per_point();
-            self.egui_context
-                .renderer
-                .render(&frame_view, &depth_view, w, h, ppp);
-        }
 
         // Copy the rendered image into the readback texture so `snap`,
         // `snap_rect` and recording can read it back.
@@ -1639,6 +1645,8 @@ impl Window {
             renderer: "Rasterizer",
             frame_wall,
             total: cpu.elapsed(),
+            cpu_acquire,
+            cpu_ui,
             cpu_submit,
             cpu_present,
             gpu_steps: self.gpu_timer.last(),
@@ -1691,6 +1699,7 @@ impl Window {
                 None => return self.finish_undrawn_frame(camera, None).await,
             }
         };
+        let cpu_acquire = cpu.elapsed();
 
         let w = self.width();
         let h = self.height();
@@ -1816,24 +1825,17 @@ impl Window {
                 .render(w as f32, h as f32, &mut context_2d_encoder);
         }
 
+        // The UI on top of the path-traced image, in the frame's own encoder.
+        #[cfg(feature = "egui")]
+        let cpu_ui = self.record_ui(&mut encoder, &frame_view, None, (w, h));
+        #[cfg(not(feature = "egui"))]
+        let cpu_ui = std::time::Duration::ZERO;
+
         // Resolve GPU timestamps before submit, then submit (CPU-timed) and kick
         // off the async readback.
         self.gpu_timer.resolve(&mut encoder);
         let (_, cpu_submit) = CpuTimer::time(|| ctxt.submit(std::iter::once(encoder.finish())));
         self.gpu_timer.after_submit();
-
-        // Render egui on top of the path-traced image (uses its own encoder).
-        // The depth view is unused by egui, so the color view is passed twice.
-        #[cfg(feature = "egui")]
-        {
-            // Close the pass opened by any draw_ui/draw_inspector calls this
-            // frame so all their shapes are tessellated together.
-            self.finish_egui_pass();
-            let ppp = self.egui_pixels_per_point();
-            self.egui_context
-                .renderer
-                .render(&frame_view, &frame_view, w, h, ppp);
-        }
 
         self.copy_to_readback(frame.as_ref());
 
@@ -1850,6 +1852,8 @@ impl Window {
             renderer: "Path tracer",
             frame_wall,
             total: cpu.elapsed(),
+            cpu_acquire,
+            cpu_ui,
             cpu_submit,
             cpu_present,
             gpu_steps: self.gpu_timer.last(),
@@ -1865,6 +1869,45 @@ impl Window {
         }
 
         !self.should_close()
+    }
+
+    /// Whether the UI's pass is the first to draw on this frame's output: the
+    /// film is skipped and no text is queued, so nothing stands between the
+    /// clear and the UI.
+    fn ui_draws_first(&self, straight: bool) -> bool {
+        #[cfg(feature = "text")]
+        if self.text_renderer.has_text() {
+            return false;
+        }
+        cfg!(feature = "egui") && straight
+    }
+
+    /// Close this frame's UI pass and record its shapes into `encoder`, over
+    /// `view` or over `clear`. Answers the CPU time it took.
+    #[cfg(feature = "egui")]
+    fn record_ui(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        view: &wgpu::TextureView,
+        clear: Option<wgpu::Color>,
+        (w, h): (u32, u32),
+    ) -> std::time::Duration {
+        let cpu = CpuTimer::start();
+        // Close the pass opened by any draw_ui/draw_inspector calls this
+        // frame so all their shapes are tessellated together.
+        self.finish_egui_pass();
+        // What the pass laid out in, zoom included, not the display's own
+        // scale: tessellation and the screen descriptor both want points.
+        let ppp = self.egui_pixels_per_point();
+        let target = crate::renderer::UiTarget {
+            view,
+            clear,
+            timestamp_writes: self.gpu_timer.render_scope("egui"),
+        };
+        self.egui_context
+            .renderer
+            .render(encoder, target, w, h, ppp);
+        cpu.elapsed()
     }
 
     /// The rest of a frame with no surface to draw into: everything but the

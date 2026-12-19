@@ -9,8 +9,9 @@
 //!   feature; on platforms/adapters that don't support it (e.g. WebGL2, some
 //!   web/mobile GPUs) GPU timing is disabled and `gpu_steps` is `None`.
 //! - **CPU times** are wall-clock ([`web_time`]) around the queue `submit` and the
-//!   `present` calls — the parts of the frame that actually run on the CPU and can
-//!   block — plus the `total` time of the whole `render_*` call.
+//!   `present` calls and the wait for the surface's next texture — the parts of
+//!   the frame that actually run on the CPU and can block — the UI's own
+//!   tessellation and upload, plus the `total` time of the whole `render_*` call.
 //!
 //! Read the latest with [`Window::render_timings`](crate::window::Window::render_timings).
 //! [`RenderTimings`] implements [`Display`](std::fmt::Display); the built-in
@@ -48,6 +49,12 @@ pub struct RenderTimings {
     pub frame_wall: Duration,
     /// Total CPU wall-clock time of the whole `render_*` / `raytrace_3d` call.
     pub total: Duration,
+    /// CPU wall-clock time waiting for the surface's next texture: with the
+    /// swapchain full, how long the GPU and the display took to hand one back.
+    pub cpu_acquire: Duration,
+    /// CPU wall-clock time tessellating the UI's shapes, uploading them and
+    /// recording their pass.
+    pub cpu_ui: Duration,
     /// CPU wall-clock time spent in the queue `submit` call.
     pub cpu_submit: Duration,
     /// CPU wall-clock time spent in the `present` call.
@@ -84,6 +91,8 @@ impl fmt::Display for RenderTimings {
             write!(f, "{}", self.renderer)?;
         }
         write!(f, "\n  cpu render   {:>8.3} ms", ms(self.total))?;
+        write!(f, "\n  cpu acquire  {:>8.3} ms", ms(self.cpu_acquire))?;
+        write!(f, "\n  cpu ui       {:>8.3} ms", ms(self.cpu_ui))?;
         write!(f, "\n  cpu submit   {:>8.3} ms", ms(self.cpu_submit))?;
         write!(f, "\n  cpu present  {:>8.3} ms", ms(self.cpu_present))?;
         match &self.gpu_steps {

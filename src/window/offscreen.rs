@@ -542,6 +542,41 @@ mod tests {
         count
     }
 
+    /// A frame of UI alone is one pass: the UI's own clears to the
+    /// background, so what the UI leaves empty shows it, what it covers does
+    /// not, and no pass before it only cleared.
+    #[cfg(feature = "egui")]
+    #[test]
+    fn a_frame_of_ui_alone_is_one_pass_over_the_background() {
+        on_gpu(64, 64, async |surface| {
+            surface.set_background_color(Color::new(0.0, 0.0, 1.0, 1.0));
+            surface.set_tonemap(crate::post_processing::Tonemap::None);
+            assert!(surface.window().hdr_settings().is_plain());
+            let mut scene = SceneNode3d::empty();
+            let mut camera = OrbitCamera3d::new(Vec3::new(0.0, 0.0, 6.0), Vec3::ZERO);
+            // Twice: GPU pass times are read back a frame late.
+            for _ in 0..3 {
+                surface.draw_ui(|ctx| {
+                    let left = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(32.0, 64.0));
+                    ctx.layer_painter(egui::LayerId::background()).rect_filled(
+                        left,
+                        0.0,
+                        egui::Color32::WHITE,
+                    );
+                });
+                surface.render_3d(&mut scene, &mut camera).await;
+            }
+            let image = surface.snap_image();
+            assert_eq!(image.get_pixel(8, 32).0, [255, 255, 255], "the UI's half");
+            assert_eq!(image.get_pixel(56, 32).0, [0, 0, 255], "the background's");
+            let timings = surface.window().render_timings().expect("a frame drew");
+            if let Some(steps) = &timings.gpu_steps {
+                let names: Vec<&str> = steps.iter().map(|(name, _)| *name).collect();
+                assert_eq!(names, ["egui"], "one pass, the UI's");
+            }
+        });
+    }
+
     #[test]
     fn a_surface_that_never_drew_2d_drops_cleanly() {
         on_gpu(8, 8, async |_| {});

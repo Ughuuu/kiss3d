@@ -4,6 +4,17 @@ use crate::context::Context;
 use egui::{Context as EguiContext, RawInput};
 use egui_wgpu::RendererOptions;
 
+/// Where a frame's UI is drawn.
+pub struct UiTarget<'a> {
+    /// The frame's output.
+    pub view: &'a wgpu::TextureView,
+    /// The colour the pass starts from, where the UI is the first to draw on
+    /// the frame; `None` draws over what the view holds.
+    pub clear: Option<wgpu::Color>,
+    /// The GPU timer's queries for the pass, if it has any to give.
+    pub timestamp_writes: Option<wgpu::RenderPassTimestampWrites<'a>>,
+}
+
 /// Structure which manages the egui UI rendering.
 pub struct EguiRenderer {
     egui_ctx: EguiContext,
@@ -79,7 +90,10 @@ impl EguiRenderer {
             ctxt.surface_format,
             RendererOptions {
                 msaa_samples: 1,
-                dithering: true,
+                // Noise against banding is arithmetic on every pixel a shape
+                // covers, which a phone's GPU has the least of to spare, on a
+                // screen dense enough to hide a band.
+                dithering: !cfg!(any(target_os = "android", target_os = "ios")),
                 ..Default::default()
             },
         );
@@ -232,10 +246,13 @@ impl EguiRenderer {
     }
 
     /// Actually renders the UI.
+    /// Record this frame's UI into `encoder`, in one pass on `target`. A frame
+    /// of UI alone clears in that pass: a pass that only cleared is a
+    /// full-screen store, and one drawing over it a full-screen load.
     pub fn render(
         &mut self,
-        color_view: &wgpu::TextureView,
-        _depth_view: &wgpu::TextureView,
+        encoder: &mut wgpu::CommandEncoder,
+        target: UiTarget<'_>,
         width: u32,
         height: u32,
         scale_factor: f32,
@@ -265,18 +282,16 @@ impl EguiRenderer {
             self.primitives = Some((scale_factor, tessellated));
             self.uploaded_for = None;
         }
-        let Some((_, clipped_primitives)) = &self.primitives else {
-            return;
-        };
+        let clipped_primitives = self
+            .primitives
+            .as_ref()
+            .map_or(&[][..], |(_, primitives)| primitives.as_slice());
 
         // Create screen descriptor
         let screen_descriptor = egui_wgpu::ScreenDescriptor {
             size_in_pixels: [width, height],
             pixels_per_point: scale_factor,
         };
-
-        // Create our own encoder for egui rendering to avoid lifetime issues
-        let mut encoder = ctxt.create_command_encoder(Some("egui_command_encoder"));
 
         // A frame drawing the last pass again draws from what the buffers
         // already hold: an upload is a staging buffer each for the vertices and
@@ -285,7 +300,7 @@ impl EguiRenderer {
             self.renderer.update_buffers(
                 &ctxt.device,
                 &ctxt.queue,
-                &mut encoder,
+                encoder,
                 clipped_primitives,
                 &screen_descriptor,
             );
@@ -302,31 +317,28 @@ impl EguiRenderer {
             let render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("egui_render_pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: color_view,
+                    view: target.view,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
+                        load: target.clear.map_or(wgpu::LoadOp::Load, wgpu::LoadOp::Clear),
                         store: wgpu::StoreOp::Store,
                     },
                     depth_slice: None,
                 })],
                 multiview_mask: None,
                 depth_stencil_attachment: None,
-                timestamp_writes: None,
+                timestamp_writes: target.timestamp_writes,
                 occlusion_query_set: None,
             });
 
             // egui-wgpu requires 'static lifetime, so we use forget_lifetime
-            // SAFETY: The render pass will be dropped before the encoder is finished,
-            // and we don't use the encoder for anything else after this.
+            // SAFETY: The render pass is dropped at the end of this block, before
+            // the caller records anything else into the encoder or finishes it.
             let mut render_pass = render_pass.forget_lifetime();
 
             self.renderer
                 .render(&mut render_pass, clipped_primitives, &screen_descriptor);
         }
-
-        // Submit the egui commands
-        ctxt.submit(std::iter::once(encoder.finish()));
 
         // Free textures
         for id in &self.textures_delta.free {
@@ -493,6 +505,18 @@ mod tests {
             .create_view(&Default::default())
     }
 
+    fn draw(renderer: &mut EguiRenderer, view: &wgpu::TextureView, size: [u32; 2], scale: f32) {
+        let ctxt = Context::get();
+        let mut encoder = ctxt.create_command_encoder(Some("egui_test_encoder"));
+        let target = UiTarget {
+            view,
+            clear: None,
+            timestamp_writes: None,
+        };
+        renderer.render(&mut encoder, target, size[0], size[1], scale);
+        ctxt.submit(std::iter::once(encoder.finish()));
+    }
+
     fn pass(renderer: &mut EguiRenderer, text: &str) {
         renderer.begin_frame(RawInput {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, SCREEN)),
@@ -510,16 +534,16 @@ mod tests {
             let small = target(800, 600);
             let large = target(1000, 600);
             pass(&mut renderer, "first");
-            renderer.render(&small, &small, 800, 600, 1.0);
+            draw(&mut renderer, &small, [800, 600], 1.0);
             assert_eq!(renderer.uploads, 1, "a pass is uploaded");
-            renderer.render(&small, &small, 800, 600, 1.0);
+            draw(&mut renderer, &small, [800, 600], 1.0);
             assert_eq!(renderer.uploads, 1, "nothing changed");
-            renderer.render(&large, &large, 1000, 600, 1.0);
+            draw(&mut renderer, &large, [1000, 600], 1.0);
             assert_eq!(renderer.uploads, 2, "the screen size is in the upload");
-            renderer.render(&large, &large, 1000, 600, 2.0);
+            draw(&mut renderer, &large, [1000, 600], 2.0);
             assert_eq!(renderer.uploads, 3, "tessellated again for the new scale");
             pass(&mut renderer, "second");
-            renderer.render(&large, &large, 1000, 600, 2.0);
+            draw(&mut renderer, &large, [1000, 600], 2.0);
             assert_eq!(renderer.uploads, 4, "a new pass is uploaded");
         });
     }
@@ -531,7 +555,7 @@ mod tests {
             let view = target(800, 600);
             for frame in 1..=3 {
                 pass(&mut renderer, "text");
-                renderer.render(&view, &view, 800, 600, 1.0);
+                draw(&mut renderer, &view, [800, 600], 1.0);
                 assert_eq!(renderer.uploads, frame);
             }
         });

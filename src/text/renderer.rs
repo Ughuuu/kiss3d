@@ -284,6 +284,11 @@ impl TextRenderer {
         })
     }
 
+    /// Whether a frame has text to draw.
+    pub(crate) fn has_text(&self) -> bool {
+        !self.contexts.is_empty()
+    }
+
     /// Actually draws the text.
     pub fn render(&mut self, width: f32, height: f32, context: &mut RenderContext2dEncoder) {
         if self.contexts.is_empty() {
