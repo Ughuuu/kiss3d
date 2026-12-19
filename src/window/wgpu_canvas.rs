@@ -1821,10 +1821,15 @@ impl WgpuCanvas {
     ///
     /// [`AccessEvent::Activated`]: crate::window::AccessEvent::Activated
     #[cfg(feature = "egui")]
-    pub fn update_access(&self, update: egui::accesskit::TreeUpdate) {
-        if let Some(access) = &self.access {
-            access.update(update);
+    pub fn update_access(&self, mut update: egui::accesskit::TreeUpdate) {
+        let Some(access) = &self.access else {
+            return;
+        };
+        let scale = self.render_scale();
+        if (scale - 1.0).abs() > f64::EPSILON {
+            access::stretch(&mut update, 1.0 / scale);
         }
+        access.update(update);
     }
 
     /// Blocks until the window system has an event, a [`Waker`] wakes it, or

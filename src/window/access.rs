@@ -34,6 +34,22 @@ pub enum AccessEvent {
     Deactivated,
 }
 
+/// Stretch `update`'s root by `by`: a tree laid out in the pixels of a
+/// surface smaller than its window (`WgpuCanvas::set_render_scale`), read by
+/// the platform in the window's own.
+#[cfg(feature = "egui")]
+pub(crate) fn stretch(update: &mut TreeUpdate, by: f64) {
+    use egui::accesskit::{Affine, Role};
+    for (_, node) in &mut update.nodes {
+        if node.role() != Role::Window {
+            continue;
+        }
+        if let Some(placed) = node.transform().copied() {
+            node.set_transform(Affine::scale(by) * placed);
+        }
+    }
+}
+
 #[cfg(all(feature = "egui", not(target_arch = "wasm32")))]
 pub(crate) use adapter::{window_event, Access, AVAILABLE};
 #[cfg(not(any(target_arch = "wasm32", feature = "egui")))]
@@ -366,4 +382,26 @@ mod no_adapter {
 
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn window_event(_id: winit::window::WindowId, _event: &winit::event::WindowEvent) {}
+}
+
+#[cfg(all(test, feature = "egui"))]
+mod stretch_tests {
+    use egui::accesskit::{Affine, Node, NodeId, Role, TreeId, TreeUpdate};
+
+    #[test]
+    fn a_tree_in_a_half_scale_surfaces_pixels_reads_in_the_windows() {
+        let mut root = Node::new(Role::Window);
+        root.set_transform(Affine::scale(1.5));
+        let mut button = Node::new(Role::Button);
+        button.set_transform(Affine::scale(2.0));
+        let mut update = TreeUpdate {
+            nodes: vec![(NodeId(1), root), (NodeId(2), button)],
+            tree: None,
+            tree_id: TreeId::ROOT,
+            focus: NodeId(1),
+        };
+        super::stretch(&mut update, 2.0);
+        assert_eq!(update.nodes[0].1.transform(), Some(&Affine::scale(3.0)));
+        assert_eq!(update.nodes[1].1.transform(), Some(&Affine::scale(2.0)));
+    }
 }
