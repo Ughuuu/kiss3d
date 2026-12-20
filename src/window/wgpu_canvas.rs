@@ -1935,6 +1935,9 @@ impl WgpuCanvas {
             {
                 let lifecycle: Vec<LifecycleEvent> =
                     LIFECYCLE_EVENTS.with(|events| events.borrow_mut().drain(..).collect());
+                // A loop that sleeps owes the app a frame to hear it on: the
+                // system may end a stopped app without another.
+                arrived |= !lifecycle.is_empty();
                 for event in lifecycle {
                     match event {
                         LifecycleEvent::Suspended => self.suspended = true,
