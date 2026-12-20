@@ -58,6 +58,18 @@ impl Window {
         self.canvas.wait_events(timeout)
     }
 
+    /// The wait iOS allows, where [`Self::wait_events`] cannot block: completes
+    /// once the window system has an event, a [`Waker`] from [`Self::waker`]
+    /// fires, or `timeout` passes, `None` waiting for as long as it takes.
+    /// The loop waits in UIKit meanwhile and no frame is drawn. Call
+    /// [`Self::wait_events`] after it to queue what arrived.
+    ///
+    /// [`Waker`]: crate::window::Waker
+    #[cfg(target_os = "ios")]
+    pub async fn rest(&mut self, timeout: Option<std::time::Duration>) {
+        self.canvas.rest(timeout).await;
+    }
+
     /// [`Self::wait_events`], drawing each time the window changes size
     /// meanwhile: AppKit and Windows hold the pump through a drag on the
     /// window's edge until the button comes up, and a frame `draw` draws is the
@@ -115,8 +127,8 @@ impl Window {
         self.canvas.update_access(update);
     }
 
-    /// What ends a [`Self::wait_events`] from another thread; `None` where
-    /// the platform owns the loop.
+    /// What ends a [`Self::wait_events`] from another thread, and on iOS a
+    /// [`Self::rest`]; `None` in a browser, which owns its loop.
     pub fn waker(&self) -> Option<crate::window::Waker> {
         self.canvas.waker()
     }

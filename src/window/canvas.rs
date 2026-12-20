@@ -136,6 +136,12 @@ impl Canvas {
         self.canvas.wait_events(timeout)
     }
 
+    /// The wait iOS allows; see [`WgpuCanvas::rest`].
+    #[cfg(target_os = "ios")]
+    pub async fn rest(&mut self, timeout: Option<std::time::Duration>) {
+        self.canvas.rest(timeout).await;
+    }
+
     /// The wait a pump may take, and whether a frame is owed before it.
     pub(super) fn before_pump(
         &mut self,

@@ -468,6 +468,7 @@ fn queue(typed: Vec<Typed>) {
     for typed in typed {
         super::wgpu_canvas::push_typed(typed);
     }
+    super::ios::heard();
 }
 
 /// A place in the keyboard's text, in UTF-16 units.

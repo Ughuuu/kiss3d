@@ -14,7 +14,10 @@ use std::cell::Cell;
 use std::future::Future;
 use std::pin::Pin;
 use std::ptr;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::OnceLock;
 use std::task::{Context as TaskContext, Poll, Waker};
+use std::time::{Duration, Instant};
 
 use objc2::rc::Retained;
 use objc2::{define_class, msg_send, MainThreadMarker, MainThreadOnly};
@@ -29,7 +32,7 @@ use objc2_ui_kit::{
     UIView,
 };
 use winit::application::ApplicationHandler;
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::window::{Window, WindowAttributes, WindowId};
 
 thread_local! {
@@ -41,6 +44,32 @@ thread_local! {
     // Turn counter that resumes stalled `next_frame` futures: a frame that
     // yielded in turn N completes its await in turn N+1.
     static FRAME: Cell<u64> = const { Cell::new(0) };
+    // Set by a `rest` that found nothing to do, with its deadline: the loop
+    // then waits in UIKit for an event or that moment instead of turning
+    // again at once.
+    static RESTING: Cell<Option<Option<Instant>>> = const { Cell::new(None) };
+}
+
+/// How many things the app future has been handed since the process began: a
+/// window's event, a lifecycle turn, typed text, the keyboard moving, a
+/// [`wake`]. A [`rest`] ends when it moves.
+static HEARD: AtomicU64 = AtomicU64::new(0);
+
+/// The loop's proxy, which is what lets another thread end a [`rest`].
+static PROXY: OnceLock<EventLoopProxy<()>> = OnceLock::new();
+
+/// Something arrived for the app future: one that rests runs again.
+pub(crate) fn heard() {
+    HEARD.fetch_add(1, Ordering::Release);
+}
+
+/// End a [`rest`] from any thread. The proxy's event is what turns the loop,
+/// and it is counted as heard when the loop hands it over, so a wake sent
+/// before the rest began still ends it.
+pub(crate) fn wake() {
+    if let Some(proxy) = PROXY.get() {
+        let _ = proxy.send_event(());
+    }
 }
 
 /// Creates a winit window from inside the running app future.
@@ -91,6 +120,37 @@ pub(crate) async fn next_frame() {
     NextFrame(FRAME.with(Cell::get)).await;
 }
 
+/// Completes once something arrives for the app (a window's event, typed
+/// text, a [`wake`]) or `timeout` passes; `None` waits for as long as it
+/// takes. Until then the loop waits in UIKit and draws nothing: the iOS
+/// analogue of a desktop's blocking `wait_events`.
+pub(crate) async fn rest(timeout: Option<Duration>) {
+    struct Rest {
+        heard: u64,
+        deadline: Option<Instant>,
+    }
+
+    impl Future for Rest {
+        type Output = ();
+
+        fn poll(self: Pin<&mut Self>, _: &mut TaskContext<'_>) -> Poll<()> {
+            let due = self.deadline.is_some_and(|at| Instant::now() >= at);
+            if due || HEARD.load(Ordering::Acquire) != self.heard {
+                Poll::Ready(())
+            } else {
+                RESTING.with(|resting| resting.set(Some(self.deadline)));
+                Poll::Pending
+            }
+        }
+    }
+
+    Rest {
+        heard: HEARD.load(Ordering::Acquire),
+        deadline: timeout.map(|timeout| Instant::now() + timeout),
+    }
+    .await;
+}
+
 struct IosApp {
     // None once the future completes; the loop is asked to exit then, but
     // UIApplicationMain does not oblige, so this also guards re-polling.
@@ -111,6 +171,13 @@ impl IosApp {
         let mut cx = TaskContext::from_waker(Waker::noop());
         let done = fut.as_mut().poll(&mut cx).is_ready();
         ACTIVE.with(|active| active.set(ptr::null()));
+        // A future that rests is polled again when an event turns the loop
+        // or its deadline does; any other is owed the next turn at once.
+        event_loop.set_control_flow(match RESTING.with(Cell::take) {
+            Some(Some(deadline)) => ControlFlow::WaitUntil(deadline),
+            Some(None) => ControlFlow::Wait,
+            None => ControlFlow::Poll,
+        });
         if done {
             self.fut = None;
             event_loop.exit();
@@ -120,20 +187,26 @@ impl IosApp {
 
 impl ApplicationHandler for IosApp {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        event_loop.set_control_flow(ControlFlow::Poll);
         if self.started {
             push_lifecycle(LifecycleEvent::Resumed);
         }
+        heard();
         self.started = true;
         self.poll(event_loop);
     }
 
     fn suspended(&mut self, _event_loop: &ActiveEventLoop) {
         push_lifecycle(LifecycleEvent::Suspended);
+        heard();
     }
 
     fn memory_warning(&mut self, _event_loop: &ActiveEventLoop) {
         push_lifecycle(LifecycleEvent::LowMemory);
+        heard();
+    }
+
+    fn user_event(&mut self, _event_loop: &ActiveEventLoop, (): ()) {
+        heard();
     }
 
     fn window_event(
@@ -143,6 +216,7 @@ impl ApplicationHandler for IosApp {
         event: winit::event::WindowEvent,
     ) {
         super::wgpu_canvas::collect_window_event(window_id, event);
+        heard();
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
@@ -159,6 +233,7 @@ impl ApplicationHandler for IosApp {
 /// `UIApplicationMain` owns the process.
 pub fn run_ios(fut: impl Future<Output = ()> + 'static) {
     let event_loop = EventLoop::new().expect("Failed to create event loop");
+    let _ = PROXY.set(event_loop.create_proxy());
     if let Some(mtm) = MainThreadMarker::new() {
         observe_launch_url(mtm);
         observe_keyboard(mtm);
@@ -225,6 +300,7 @@ define_class!(
             let url: &NSURL = unsafe { &*ptr::from_ref(&*object).cast::<NSURL>() };
             if let Some(text) = unsafe { url.absoluteString() } {
                 LAUNCH_URL.with(|cell| *cell.borrow_mut() = Some(text.to_string()));
+                heard();
             }
         }
     }
@@ -255,6 +331,7 @@ define_class!(
             let value: &NSValue = unsafe { &*ptr::from_ref(&*object).cast::<NSValue>() };
             let frame = unsafe { value.CGRectValue() };
             KEYBOARD_FRAME.with(|cell| cell.set(Some(frame)));
+            heard();
         }
     }
 );

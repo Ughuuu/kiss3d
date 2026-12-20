@@ -91,7 +91,8 @@ thread_local! {
     static EVENT_LOOP: RefCell<Option<EventLoop<()>>> = const { RefCell::new(None) };
 }
 
-/// Ends a [`WgpuCanvas::wait_events`] from any thread.
+/// Ends a [`WgpuCanvas::wait_events`] from any thread, and on iOS a
+/// [`WgpuCanvas::rest`].
 #[derive(Clone, Debug)]
 pub struct Waker(
     #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
@@ -103,10 +104,13 @@ impl Waker {
     pub fn wake(&self) {
         #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
         let _ = self.0.send_event(());
+        #[cfg(target_os = "ios")]
+        super::ios::wake();
     }
 }
 
-/// What ends a wait on the loop kiss3d pumps, if it pumps one here.
+/// What ends a wait on the loop kiss3d pumps, or a rest on the one UIKit
+/// does; none in a browser.
 pub(crate) fn loop_waker() -> Option<Waker> {
     #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
     {
@@ -115,7 +119,11 @@ pub(crate) fn loop_waker() -> Option<Waker> {
             event_loop.as_ref().map(|el| Waker(el.create_proxy()))
         })
     }
-    #[cfg(any(target_arch = "wasm32", target_os = "ios"))]
+    #[cfg(target_os = "ios")]
+    {
+        Some(Waker())
+    }
+    #[cfg(target_arch = "wasm32")]
     {
         None
     }
@@ -1857,6 +1865,23 @@ impl WgpuCanvas {
             false
         };
         owed | pumped | self.drain_events()
+    }
+
+    /// [`Self::wait_events`] where UIKit owns the loop: completes once
+    /// something arrives for the app, a [`Waker`] fires or `timeout` passes,
+    /// `None` waiting for as long as it takes. The loop waits in UIKit
+    /// meanwhile and draws nothing; what arrived is there for the next
+    /// [`Self::poll_events`].
+    #[cfg(target_os = "ios")]
+    pub async fn rest(&mut self, timeout: Option<std::time::Duration>) {
+        if self.window.is_none() {
+            return;
+        }
+        let (timeout, owed) = self.before_pump(timeout);
+        if owed || timeout.is_some_and(|timeout| timeout.is_zero()) {
+            return;
+        }
+        super::ios::rest(timeout).await;
     }
 
     /// The wait a pump may take, and whether a frame is owed before it.
