@@ -1,0 +1,4 @@
+disallowed-methods = [
+    { path = "winit::window::Window::inner_size", reason = "`window_size` in wgpu_canvas.rs: a window Android took back answers with an error, not a size" },
+    { path = "winit::window::Window::outer_size", reason = "`window_size` in wgpu_canvas.rs, or with its frame for placing a window" },
+]

@@ -85,6 +85,8 @@ impl WgpuCanvas {
     }
 }
 
+// Centred with its frame, which `outer_size` counts in; a desktop alone.
+#[allow(clippy::disallowed_methods)]
 fn onto(window: &Window, monitor: &MonitorHandle) {
     match window.fullscreen() {
         Some(Fullscreen::Borderless(_)) => {

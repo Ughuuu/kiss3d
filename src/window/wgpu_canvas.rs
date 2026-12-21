@@ -2707,7 +2707,10 @@ impl WgpuCanvas {
     /// `[left, top, right, bottom]`, in pixels.
     #[cfg(target_os = "android")]
     fn android_content(&self) -> Option<(i32, i32, [i32; 4])> {
-        let size = self.window.as_ref()?.inner_size();
+        let size = self.window.as_deref().map(window_size)?;
+        if size.width == 0 || size.height == 0 {
+            return None;
+        }
         let content = ANDROID_APP.with(|app| app.borrow().as_ref().map(|a| a.content_rect()))?;
         Some((
             size.width as i32,
@@ -3628,6 +3631,22 @@ mod tests {
     /// that ends below the window is the size before's and says nothing of this
     /// one, or all that it lacks would be keyboard from then on.
     #[test]
+    fn a_window_android_took_back_has_no_size() {
+        use winit::dpi::PhysicalSize;
+        let gone = -19_i32 as u32;
+        assert_eq!(
+            a_size(PhysicalSize::new(gone, gone)),
+            PhysicalSize::new(0, 0)
+        );
+        assert_eq!(
+            a_size(PhysicalSize::new(1080, gone)),
+            PhysicalSize::new(0, 0)
+        );
+        let held = PhysicalSize::new(1080, 2280);
+        assert_eq!(a_size(held), held);
+    }
+
+    #[test]
     fn a_rect_from_before_a_rotation_is_no_keyboard() {
         assert_eq!(android_keyboard(2280, 0), 0.0, "upright, nothing covered");
         assert_eq!(android_keyboard(1080, 1080 - 2280), 0.0, "turned, not told");
@@ -3850,20 +3869,38 @@ fn scaled(size: winit::dpi::PhysicalSize<u32>, scale: f64) -> winit::dpi::Physic
     winit::dpi::PhysicalSize::new(of(size.width), of(size.height))
 }
 
-/// The device pixels the window's surface covers. iOS's `inner_size` is the
-/// safe area; the surface covers the whole window, which `outer_size` is.
+/// The window's own device pixels, zero while the system has none for it.
+/// Every size of a window is read here (`clippy.toml`). iOS's `inner_size` is
+/// the safe area; `outer_size` is the whole window.
+#[allow(clippy::disallowed_methods)]
+fn window_size(window: &winit::window::Window) -> winit::dpi::PhysicalSize<u32> {
+    #[cfg(target_os = "ios")]
+    let size = window.outer_size();
+    #[cfg(not(target_os = "ios"))]
+    let size = window.inner_size();
+    a_size(size)
+}
+
+/// `size`, or zero for an answer that is none: Android's is a negative error
+/// for a window it has taken back, which winit casts to a number past `i32`.
+fn a_size(size: winit::dpi::PhysicalSize<u32>) -> winit::dpi::PhysicalSize<u32> {
+    const MOST: u32 = i32::MAX as u32;
+    if size.width <= MOST && size.height <= MOST {
+        size
+    } else {
+        winit::dpi::PhysicalSize::default()
+    }
+}
+
+/// The device pixels the window's surface covers.
 fn drawable_size(window: &winit::window::Window) -> winit::dpi::PhysicalSize<u32> {
     #[cfg(target_arch = "wasm32")]
     {
         measured_size(window)
     }
-    #[cfg(target_os = "ios")]
+    #[cfg(not(target_arch = "wasm32"))]
     {
-        window.outer_size()
-    }
-    #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
-    {
-        window.inner_size()
+        window_size(window)
     }
 }
 
@@ -3871,7 +3908,7 @@ fn drawable_size(window: &winit::window::Window) -> winit::dpi::PhysicalSize<u32
 /// not heard from its observer yet.
 #[cfg(target_arch = "wasm32")]
 fn measured_size(window: &winit::window::Window) -> winit::dpi::PhysicalSize<u32> {
-    let size = window.inner_size();
+    let size = window_size(window);
     if size.width > 0 && size.height > 0 {
         size
     } else {
