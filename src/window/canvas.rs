@@ -80,6 +80,17 @@ pub struct CanvasSetup {
     /// first window opens; later windows share its device.
     #[cfg_attr(feature = "serde", serde(default))]
     pub graphics: GraphicsApi,
+    /// A folder to read the driver's compiled pipelines from, so a launch does not
+    /// compile again what an earlier one did. The caller writes them there, from
+    /// [`Context::compiled_pipelines`]. A platform that keeps them itself reads
+    /// nothing. Read when the first window opens.
+    ///
+    /// The files go to the driver as they are: keep the folder where only this
+    /// program writes.
+    ///
+    /// [`Context::compiled_pipelines`]: crate::context::Context::compiled_pipelines
+    #[cfg_attr(feature = "serde", serde(skip))]
+    pub pipelines_dir: Option<std::path::PathBuf>,
 }
 
 impl Default for CanvasSetup {
@@ -91,6 +102,7 @@ impl Default for CanvasSetup {
             required_features: wgpu::Features::empty(),
             accessible: false,
             graphics: GraphicsApi::Auto,
+            pipelines_dir: None,
         }
     }
 }

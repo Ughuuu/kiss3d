@@ -75,10 +75,10 @@ fn experimental_features(required: wgpu::Features) -> ExperimentalFeatures {
 }
 
 /// Combines the features kiss3d always wants with the consumer-requested extras from
-/// [`CanvasSetup::required_features`], dropping any the adapter doesn't support so
+/// [`CanvasSetup::required_features`] and the pipeline cache, dropping any the adapter doesn't support so
 /// `request_device` never fails on an unavailable feature.
 fn device_features(adapter: &wgpu::Adapter, extra: wgpu::Features) -> wgpu::Features {
-    raytracing_features(adapter) | (extra & adapter.features())
+    raytracing_features(adapter) | ((extra | wgpu::Features::PIPELINE_CACHE) & adapter.features())
 }
 
 // Thread-local EventLoop singleton for the platforms where kiss3d owns and
@@ -991,6 +991,7 @@ impl WgpuCanvas {
 
             // Initialize the global context (only for first window)
             Context::init(instance, device, queue, adapter, surface_format);
+            Context::read_pipelines(canvas_setup.pipelines_dir.as_deref());
 
             (surface, surface_format)
         };
@@ -1447,6 +1448,7 @@ impl WgpuCanvas {
             // supported non-sRGB format (gamma is handled in shaders).
             let surface_format = wgpu::TextureFormat::Rgba8Unorm;
             Context::init(instance, device, queue, adapter, surface_format);
+            Context::read_pipelines(canvas_setup.pipelines_dir.as_deref());
             surface_format
         };
 

@@ -71,6 +71,29 @@ pub struct Context {
     pub surface_format: wgpu::TextureFormat,
     /// What [`Self::write_buffer`] crosses to the GPU through.
     uploads: Arc<Mutex<Uploads>>,
+    /// Where the driver looks before it compiles a pipeline, on a platform that
+    /// leaves it to the program to keep them.
+    pipelines: Option<CompiledPipelines>,
+}
+
+/// The driver's compiled pipelines: the ones read at the start and those made since.
+#[derive(Clone)]
+pub struct CompiledPipelines {
+    cache: wgpu::PipelineCache,
+    file: std::path::PathBuf,
+}
+
+impl CompiledPipelines {
+    /// The bytes to write to [`Self::file`], whole or not at all. Read from any
+    /// thread; `None` when the driver has none to give.
+    pub fn data(&self) -> Option<Vec<u8>> {
+        self.cache.get_data()
+    }
+
+    /// The file the next launch reads, by the driver's name.
+    pub fn file(&self) -> &std::path::Path {
+        &self.file
+    }
 }
 
 impl Context {
@@ -101,6 +124,7 @@ impl Context {
                 queue: Arc::new(queue),
                 adapter: Arc::new(adapter),
                 surface_format,
+                pipelines: None,
             });
         });
     }
@@ -154,6 +178,47 @@ impl Context {
     #[cfg(test)]
     fn note_built_pipeline(label: Option<&str>) {
         BUILT_PIPELINES.with(|built| built.borrow_mut().push(label.unwrap_or("").to_string()));
+    }
+
+    /// Start the device's pipeline cache from what `dir` holds for this driver.
+    /// Before the first pipeline is made: only later ones go through it.
+    pub(crate) fn read_pipelines(dir: Option<&std::path::Path>) {
+        let Some(dir) = dir else { return };
+        CONTEXT_SINGLETON.with(|cell| {
+            let mut cell = cell.borrow_mut();
+            let Some(ctxt) = cell.as_mut() else { return };
+            let named = wgpu::util::pipeline_cache_key(&ctxt.adapter.get_info());
+            let Some(name) = named else { return };
+            if !ctxt
+                .device
+                .features()
+                .contains(wgpu::Features::PIPELINE_CACHE)
+            {
+                return;
+            }
+            let file = dir.join(name);
+            let data = std::fs::read(&file).ok();
+            // SAFETY: the bytes are what `compiled_pipelines` gave, from a folder
+            // `CanvasSetup::pipelines_dir` asks to be this program's alone. wgpu
+            // checks their header, their length and the driver they came from, and
+            // with `fallback` starts empty when any is off.
+            let cache = unsafe {
+                ctxt.device
+                    .create_pipeline_cache(&wgpu::PipelineCacheDescriptor {
+                        label: Some("kiss3d pipelines"),
+                        data: data.as_deref(),
+                        fallback: true,
+                    })
+            };
+            ctxt.pipelines = Some(CompiledPipelines { cache, file });
+        });
+    }
+
+    /// What the driver compiled so far, to be kept for the next launch, and `None`
+    /// where [`CanvasSetup::pipelines_dir`](crate::window::CanvasSetup::pipelines_dir)
+    /// names no folder or the platform keeps them itself.
+    pub fn compiled_pipelines(&self) -> Option<CompiledPipelines> {
+        self.pipelines.clone()
     }
 
     pub(crate) fn note_device_wait(time: Duration) {
@@ -354,7 +419,9 @@ impl Context {
         desc: &wgpu::RenderPipelineDescriptor,
     ) -> wgpu::RenderPipeline {
         let started = web_time::Instant::now();
-        let pipeline = self.device.create_render_pipeline(desc);
+        let mut desc = desc.clone();
+        desc.cache = desc.cache.or(self.pipelines.as_ref().map(|p| &p.cache));
+        let pipeline = self.device.create_render_pipeline(&desc);
         Self::note_shader_build(0, 1, started.elapsed());
         #[cfg(test)]
         Self::note_built_pipeline(desc.label);
@@ -367,7 +434,9 @@ impl Context {
         desc: &wgpu::ComputePipelineDescriptor,
     ) -> wgpu::ComputePipeline {
         let started = web_time::Instant::now();
-        let pipeline = self.device.create_compute_pipeline(desc);
+        let mut desc = desc.clone();
+        desc.cache = desc.cache.or(self.pipelines.as_ref().map(|p| &p.cache));
+        let pipeline = self.device.create_compute_pipeline(&desc);
         Self::note_shader_build(0, 1, started.elapsed());
         #[cfg(test)]
         Self::note_built_pipeline(desc.label);
@@ -552,9 +621,38 @@ impl Context {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod shared_tests {
     use super::*;
-    use crate::test_gpu::on_gpu;
+    use crate::test_gpu::{on_gpu, on_gpu_with};
 
     struct Kept(u32);
+
+    /// Only a driver that leaves its pipelines to the program has any to give; the
+    /// others open with the folder all the same.
+    #[test]
+    fn compiled_pipelines_are_read_back_by_the_next_context() {
+        let dir = std::env::temp_dir().join(format!("kiss3d-pipelines-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for kept in [&b"no pipelines at all"[..], b""] {
+            let setup = || crate::window::CanvasSetup {
+                pipelines_dir: Some(dir.clone()),
+                ..Default::default()
+            };
+            let keep = || {
+                on_gpu_with(setup(), async |_surface| {
+                    if let Some(compiled) = Context::get().compiled_pipelines() {
+                        assert!(compiled.file().starts_with(&dir));
+                        std::fs::write(compiled.file(), compiled.data().unwrap()).unwrap();
+                    }
+                })
+            };
+            keep();
+            // A file that is not one starts the driver empty, and is written over.
+            for file in std::fs::read_dir(&dir).unwrap() {
+                std::fs::write(file.unwrap().path(), kept).unwrap();
+            }
+            keep();
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     /// What was made on a device is made again on the next one, never handed over.
     #[test]
