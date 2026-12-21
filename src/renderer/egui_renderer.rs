@@ -18,7 +18,9 @@ pub struct UiTarget<'a> {
 /// Structure which manages the egui UI rendering.
 pub struct EguiRenderer {
     egui_ctx: EguiContext,
-    renderer: egui_wgpu::Renderer,
+    /// Made by the first frame that paints: a window that shows no UI, an
+    /// offscreen one drawing a scene, never compiles its pipeline.
+    painter: Option<egui_wgpu::Renderer>,
     shapes: Vec<egui::epaint::ClippedShape>,
     /// `shapes` tessellated, at the points-per-pixel they were tessellated at:
     /// a frame that ran no pass draws these again rather than tessellating the
@@ -78,43 +80,15 @@ impl EguiRenderer {
         // Run a dummy frame to initialize fonts with correct DPI
         let dummy_input = RawInput::default();
         egui_ctx.begin_pass(dummy_input);
-        let mut dummy_output = egui_ctx.end_pass();
-
-        let ctxt = Context::get();
-
-        // Create the egui-wgpu renderer: one shader module and one pipeline, on the
-        // device directly, so they are counted here.
-        let started = web_time::Instant::now();
-        let mut renderer = egui_wgpu::Renderer::new(
-            &ctxt.device,
-            ctxt.surface_format,
-            RendererOptions {
-                msaa_samples: 1,
-                // Noise against banding is arithmetic on every pixel a shape
-                // covers, which a phone's GPU has the least of to spare, on a
-                // screen dense enough to hide a band.
-                dithering: !cfg!(any(target_os = "android", target_os = "ios")),
-                ..Default::default()
-            },
-        );
-        Context::note_shader_build(1, 1, started.elapsed());
-
-        // Apply textures from the dummy pass (font textures, etc.)
-        for (id, image_deltas) in &dummy_output.textures_delta.set {
-            for image_delta in image_deltas {
-                renderer.update_texture(&ctxt.device, &ctxt.queue, *id, image_delta);
-            }
-        }
-        // `TexturesDelta` asserts on drop that every delta was handled.
-        dummy_output.textures_delta.clear();
+        let dummy_output = egui_ctx.end_pass();
 
         EguiRenderer {
             egui_ctx,
-            renderer,
+            painter: None,
             shapes: Vec::new(),
             primitives: None,
             uploaded_for: None,
-            textures_delta: Default::default(),
+            textures_delta: dummy_output.textures_delta,
             cursor: egui::CursorIcon::Default,
             ime: None,
             retain_shapes: false,
@@ -216,14 +190,17 @@ impl EguiRenderer {
         filter: wgpu::FilterMode,
     ) -> egui::TextureId {
         let ctxt = Context::get();
-        self.renderer
+        self.painter
+            .get_or_insert_with(new_painter)
             .register_native_texture(&ctxt.device, view, filter)
     }
 
     /// Frees a texture id previously returned by
     /// [`Self::register_native_texture`].
     pub fn unregister_native_texture(&mut self, id: egui::TextureId) {
-        self.renderer.free_texture(&id);
+        if let Some(painter) = &mut self.painter {
+            painter.free_texture(&id);
+        }
     }
 
     /// Returns true if egui wants to capture the mouse (e.g., hovering over a widget).
@@ -254,6 +231,17 @@ impl EguiRenderer {
         Some(super::ui_coverage::coverage(primitives, size))
     }
 
+    /// Whether [`render`](Self::render) would leave its target as it is: no shape
+    /// to paint and no texture to update. With no painter yet the textures wait
+    /// for the first shape, so a window with no UI never makes one.
+    pub(crate) fn draws_nothing(&self) -> bool {
+        (self.painter.is_none() || self.textures_delta.set.is_empty())
+            && self
+                .primitives
+                .as_ref()
+                .map_or(self.shapes.is_empty(), |(_, held)| held.is_empty())
+    }
+
     /// Actually renders the UI.
     /// Record this frame's UI into `encoder`, in one pass on `target`. A frame
     /// of UI alone clears in that pass: a pass that only cleared is a
@@ -267,12 +255,12 @@ impl EguiRenderer {
         scale_factor: f32,
     ) {
         let ctxt = Context::get();
+        let painter = self.painter.get_or_insert_with(new_painter);
 
         // Update textures
         for (id, image_deltas) in &self.textures_delta.set {
             for image_delta in image_deltas {
-                self.renderer
-                    .update_texture(&ctxt.device, &ctxt.queue, *id, image_delta);
+                painter.update_texture(&ctxt.device, &ctxt.queue, *id, image_delta);
             }
         }
 
@@ -306,7 +294,7 @@ impl EguiRenderer {
         // already hold: an upload is a staging buffer each for the vertices and
         // the indices, made afresh inside wgpu.
         if self.uploaded_for != Some([width, height]) {
-            self.renderer.update_buffers(
+            painter.update_buffers(
                 &ctxt.device,
                 &ctxt.queue,
                 encoder,
@@ -345,13 +333,12 @@ impl EguiRenderer {
             // the caller records anything else into the encoder or finishes it.
             let mut render_pass = render_pass.forget_lifetime();
 
-            self.renderer
-                .render(&mut render_pass, clipped_primitives, &screen_descriptor);
+            painter.render(&mut render_pass, clipped_primitives, &screen_descriptor);
         }
 
         // Free textures
         for id in &self.textures_delta.free {
-            self.renderer.free_texture(id);
+            painter.free_texture(id);
         }
 
         self.textures_delta.clear();
@@ -366,6 +353,27 @@ impl Default for EguiRenderer {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// The wgpu side of egui: one shader module and one pipeline, made on the device
+/// directly, so they are counted here.
+fn new_painter() -> egui_wgpu::Renderer {
+    let ctxt = Context::get();
+    let started = web_time::Instant::now();
+    let painter = egui_wgpu::Renderer::new(
+        &ctxt.device,
+        ctxt.surface_format,
+        RendererOptions {
+            msaa_samples: 1,
+            // Noise against banding is arithmetic on every pixel a shape
+            // covers, which a phone's GPU has the least of to spare, on a
+            // screen dense enough to hide a band.
+            dithering: !cfg!(any(target_os = "android", target_os = "ios")),
+            ..Default::default()
+        },
+    );
+    Context::note_shader_build(1, 1, started.elapsed());
+    painter
 }
 
 impl Drop for EguiRenderer {
@@ -554,6 +562,19 @@ mod tests {
             pass(&mut renderer, "second");
             draw(&mut renderer, &large, [1000, 600], 2.0);
             assert_eq!(renderer.uploads, 4, "a new pass is uploaded");
+        });
+    }
+
+    /// Each offscreen window has a renderer, and most draw a scene and no UI.
+    #[test]
+    fn a_renderer_with_nothing_to_paint_compiles_nothing() {
+        on_gpu(64, 64, async |_surface| {
+            let mut renderer = EguiRenderer::new();
+            assert!(renderer.draws_nothing() && renderer.painter.is_none());
+            pass(&mut renderer, "text");
+            assert!(!renderer.draws_nothing(), "text is painted");
+            draw(&mut renderer, &target(64, 64), [64, 64], 1.0);
+            assert!(renderer.painter.is_some());
         });
     }
 

@@ -18,6 +18,9 @@ thread_local! {
     static WINDOW_COUNT: Cell<usize> = const { Cell::new(0) };
     // What building shaders has cost this thread since `take_shader_builds` last looked.
     static SHADER_BUILDS: Cell<ShaderBuilds> = const { Cell::new(ShaderBuilds::NONE) };
+    // The colour format of the pass being drawn (see `Context::render_format`).
+    static RENDER_FORMAT: Cell<wgpu::TextureFormat> =
+        const { Cell::new(crate::post_processing::HDR_FORMAT) };
     // How long asking for the adapter and the device took.
     static DEVICE_WAIT: Cell<Duration> = const { Cell::new(Duration::ZERO) };
     // The pipelines built since a test last looked, by label.
@@ -476,7 +479,8 @@ impl Context {
             && self.supports_vertex_storage()
     }
 
-    /// The internal floating-point color format the rasterizer renders into.
+    /// The color format the rasterizer renders into: the internal floating-point one,
+    /// but inside [`drawing_in`](Self::drawing_in).
     ///
     /// The rasterized scene (3D + 2D + points/polylines) is drawn into an HDR
     /// `Rgba16Float` target so emissive values and bright highlights survive
@@ -485,7 +489,40 @@ impl Context {
     /// presentation. Material and renderer color pipelines must use this format,
     /// while the swapchain, post-processing, text and egui keep using the LDR
     /// surface format.
+    ///
+    /// Read as a pipeline is built, never kept: a [`PipelineCache`](crate::resource::PipelineCache)
+    /// holds a pipeline per format.
     pub fn render_format() -> wgpu::TextureFormat {
-        crate::post_processing::HDR_FORMAT
+        RENDER_FORMAT.get()
+    }
+
+    /// Runs `draw` with [`render_format`](Self::render_format) answering `format`: a
+    /// pass whose attachment is not the film.
+    pub(crate) fn drawing_in<R>(format: wgpu::TextureFormat, draw: impl FnOnce() -> R) -> R {
+        struct Back(wgpu::TextureFormat);
+        impl Drop for Back {
+            fn drop(&mut self) {
+                RENDER_FORMAT.set(self.0);
+            }
+        }
+        let _back = Back(RENDER_FORMAT.replace(format));
+        draw()
+    }
+
+    /// `format` as the view of itself that encodes linear light by the sRGB curve as it
+    /// is written: `None` where there is no such format, or where the device gives a
+    /// texture no second format (OpenGL).
+    pub(crate) fn encoding_format(
+        &self,
+        format: wgpu::TextureFormat,
+    ) -> Option<wgpu::TextureFormat> {
+        let encoding = format.add_srgb_suffix();
+        (encoding != format
+            && self
+                .adapter
+                .get_downlevel_capabilities()
+                .flags
+                .contains(wgpu::DownlevelFlags::VIEW_FORMATS))
+        .then_some(encoding)
     }
 }

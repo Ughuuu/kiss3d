@@ -333,6 +333,10 @@ impl GpuData for ObjectMaterial2dGpuData {
     }
 }
 
+/// What a surface pipeline is built for: `(blend mode, features, sample count, cull,
+/// colour format)`.
+type SurfaceKey = (Blend2d, ShaderFeatures2d, u32, bool, wgpu::TextureFormat);
+
 /// The default material used to draw 2D objects.
 ///
 /// ## Performance Optimization
@@ -347,9 +351,8 @@ pub struct ObjectMaterial2d {
     surface_pipeline_layout: wgpu::PipelineLayout,
     /// Specialized surface shader modules, compiled lazily and cached per feature mask.
     surface_shaders: RefCell<HashMap<ShaderFeatures2d, Rc<wgpu::ShaderModule>>>,
-    /// Specialized surface pipelines, keyed by `(blend mode, features, sample count, cull)`.
-    surface_pipelines:
-        RefCell<HashMap<(Blend2d, ShaderFeatures2d, u32, bool), Rc<wgpu::RenderPipeline>>>,
+    /// Specialized surface pipelines.
+    surface_pipelines: RefCell<HashMap<SurfaceKey, Rc<wgpu::RenderPipeline>>>,
     /// The global default (white) texture; an object still using it gets the
     /// untextured shader variant.
     default_texture: Arc<Texture>,
@@ -857,8 +860,8 @@ impl ObjectMaterial2d {
         module
     }
 
-    /// Returns the surface pipeline for `(blend, features, sample_count, cull)`, building
-    /// and caching it on first use. All variants share `surface_pipeline_layout`.
+    /// Returns the surface pipeline for a [`SurfaceKey`] in the format being drawn in,
+    /// building and caching it on first use. All variants share `surface_pipeline_layout`.
     fn surface_pipeline(
         &self,
         blend: Blend2d,
@@ -866,7 +869,8 @@ impl ObjectMaterial2d {
         sample_count: u32,
         cull: bool,
     ) -> Rc<wgpu::RenderPipeline> {
-        let key = (blend, features, sample_count, cull);
+        let format = Context::render_format();
+        let key = (blend, features, sample_count, cull, format);
         if let Some(p) = self.surface_pipelines.borrow().get(&key) {
             return p.clone();
         }
@@ -962,7 +966,7 @@ impl ObjectMaterial2d {
                         module: &shader,
                         entry_point: Some("fs_main"),
                         targets: &[Some(wgpu::ColorTargetState {
-                            format: Context::render_format(), // HDR rasterization target (tonemapped to LDR in the resolve pass)
+                            format,
                             blend: blend.blend_state(),
                             write_mask: wgpu::ColorWrites::ALL,
                         })],

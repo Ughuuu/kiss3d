@@ -467,9 +467,14 @@ const WEB_LINE_PIXELS: f64 = 16.0;
 /// and navigation bar alike. The bar's share is the smallest cover seen at
 /// this height, so what is left above it is the keyboard. A height first seen
 /// with the keyboard asked for, as a rotation while typing is, borrows the
-/// bar's share from the height before it rather than calling it all bar.
+/// bar's share from the height before it rather than calling it all bar. A rect
+/// that ends below the window, a negative cover, is from before a rotation the
+/// window has made already: nothing is learnt from it.
 #[cfg(any(target_os = "android", test))]
 fn android_keyboard(height: i32, covered: i32) -> f32 {
+    if covered < 0 {
+        return 0.0;
+    }
     let asked = KEYBOARD_ASKED.with(Cell::get);
     ANDROID_RESTING.with(|resting| {
         let mut resting = resting.borrow_mut();
@@ -2049,6 +2054,12 @@ impl WgpuCanvas {
         arrived
     }
 
+    /// Whether the app is in the background, between the system's `Suspended`
+    /// and `Resumed`, as of the last poll: there is no surface to draw into.
+    pub fn is_suspended(&self) -> bool {
+        self.suspended
+    }
+
     /// Gets the current surface texture for rendering.
     pub fn get_current_texture(&mut self) -> Option<wgpu::SurfaceTexture> {
         if self.suspended {
@@ -3609,6 +3620,17 @@ mod tests {
         // cover is the bar again rather than 600 pixels of phantom keyboard.
         assert_eq!(android_keyboard(1920, 40), 0.0);
         assert_eq!(android_keyboard(1920, 440), 400.0);
+    }
+
+    /// A turned window has its new size before the content rect follows: a rect
+    /// that ends below the window is the size before's and says nothing of this
+    /// one, or all that it lacks would be keyboard from then on.
+    #[test]
+    fn a_rect_from_before_a_rotation_is_no_keyboard() {
+        assert_eq!(android_keyboard(2280, 0), 0.0, "upright, nothing covered");
+        assert_eq!(android_keyboard(1080, 1080 - 2280), 0.0, "turned, not told");
+        assert_eq!(android_keyboard(1080, 60), 0.0, "told: the bar alone");
+        assert_eq!(android_keyboard(1080, 660), 600.0, "the keyboard is up");
     }
 
     /// The editor's chords are punctuation and function keys, and both

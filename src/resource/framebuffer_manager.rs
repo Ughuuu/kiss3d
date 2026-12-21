@@ -16,6 +16,9 @@ pub struct OffscreenBuffers {
     pub color_texture: wgpu::Texture,
     /// The color texture view.
     pub color_view: wgpu::TextureView,
+    /// The color texture as a target taking linear light and encoding it by the sRGB
+    /// curve as it is written, and that view's format, where the device has one.
+    pub(crate) encoding_view: Option<(wgpu::TextureView, wgpu::TextureFormat)>,
     /// The depth texture.
     pub depth_texture: wgpu::Texture,
     /// The depth texture view.
@@ -115,6 +118,7 @@ impl OffscreenBuffers {
         let height = height.max(1);
 
         // Create color texture
+        let encoding = ctxt.encoding_format(format);
         let color_texture = ctxt.create_texture(&wgpu::TextureDescriptor {
             label: Some("offscreen_color_texture"),
             size: wgpu::Extent3d {
@@ -132,10 +136,18 @@ impl OffscreenBuffers {
                 | wgpu::TextureUsages::TEXTURE_BINDING
                 | wgpu::TextureUsages::COPY_SRC
                 | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
+            view_formats: encoding.as_slice(),
         });
 
         let color_view = color_texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let encoding_view = encoding.map(|format| {
+            let view = color_texture.create_view(&wgpu::TextureViewDescriptor {
+                format: Some(format),
+                usage: Some(wgpu::TextureUsages::RENDER_ATTACHMENT),
+                ..Default::default()
+            });
+            (view, format)
+        });
 
         // Create depth texture
         let depth_format = Context::depth_format();
@@ -173,6 +185,7 @@ impl OffscreenBuffers {
         OffscreenBuffers {
             color_texture,
             color_view,
+            encoding_view,
             depth_texture,
             depth_view,
             sampler,

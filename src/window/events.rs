@@ -58,6 +58,13 @@ impl Window {
         self.canvas.wait_events(timeout)
     }
 
+    /// Whether the app is in the background, with no surface to draw into
+    /// (Android, iOS), as of the last poll. No frame waits on a display then,
+    /// so a loop that goes on drawing paces itself.
+    pub fn is_suspended(&self) -> bool {
+        self.canvas.is_suspended()
+    }
+
     /// The wait iOS allows, where [`Self::wait_events`] cannot block: completes
     /// once the window system has an event, a [`Waker`] from [`Self::waker`]
     /// fires, or `timeout` passes, `None` waiting for as long as it takes.

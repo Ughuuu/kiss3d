@@ -136,6 +136,11 @@ impl Canvas {
         self.canvas.wait_events(timeout)
     }
 
+    /// Whether the app is in the background; see [`WgpuCanvas::is_suspended`].
+    pub fn is_suspended(&self) -> bool {
+        self.canvas.is_suspended()
+    }
+
     /// The wait iOS allows; see [`WgpuCanvas::rest`].
     #[cfg(target_os = "ios")]
     pub async fn rest(&mut self, timeout: Option<std::time::Duration>) {

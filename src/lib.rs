@@ -87,6 +87,9 @@ I'd love to see people improving this library for their own needs. However, keep
 
 Thanks to all the Rustaceans for their help, and their OpenGL bindings.
 */
+// Whether a `wgpu::CommandEncoder` is `Send` takes more steps than the 128 the
+// compiler follows on its own.
+#![recursion_limit = "256"]
 #![allow(non_upper_case_globals)]
 #![allow(unused_unsafe)] // TODO: should be denied
 #![allow(missing_copy_implementations)]

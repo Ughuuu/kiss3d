@@ -370,11 +370,14 @@ impl Window {
         // multisampled to match the canvas. The scene is rasterized into the MSAA HDR
         // attachment and resolved into the single-sample HDR texture (see
         // `resolve_view` below) before tonemapping.
-        self.hdr.resize(w, h, sample_count);
-        self.post_process_render_target
-            .resize(w, h, self.canvas.surface_format());
-        self.post_process_render_target_b
-            .resize(w, h, self.canvas.surface_format());
+        // A frame that skips the film leaves it as it is, and only a chain takes the
+        // targets it ping-pongs between: a window of UI alone allocates neither.
+        if !post_processing.is_empty() {
+            self.post_process_render_target
+                .resize(w, h, self.canvas.surface_format());
+            self.post_process_render_target_b
+                .resize(w, h, self.canvas.surface_format());
+        }
         if !film_processing.is_empty() {
             self.ensure_film_targets(w, h);
         }
@@ -405,11 +408,70 @@ impl Window {
                 .clone(),
         };
 
-        // The rasterized scene always renders into the HDR film. `color_view` is
-        // the MSAA attachment when multisampling is on, the single-sample HDR
-        // texture otherwise; `resolve_view` is the MSAA resolve destination.
-        // A final tonemap pass converts this HDR image to the LDR output below.
-        let color_view = self.hdr.scene_render_view().clone();
+        // Whether anything 3D draws: an object, a line, a point, a sky, a custom
+        // renderer or a screen-space effect. The 3D stage is skipped without: its
+        // light culling, and its passes that load and store the film and the depth.
+        let draws_3d = renderer.is_some()
+            || scene.as_deref().is_some_and(|s| s.has_objects())
+            || self.point_renderer.needs_rendering()
+            || self.polyline_renderer.needs_rendering()
+            || self.skybox.is_set()
+            || !self.pending_probe_captures.is_empty()
+            || self.ssao_enabled
+            || self.ssr_enabled
+            || self.dof_enabled;
+        let draws_2d = scene_2d.is_some()
+            || self.point_renderer_2d.needs_rendering()
+            || self.polyline_renderer_2d.needs_rendering();
+
+        // Whether nothing works on the finished film: no effect chain, and
+        // finishing settings that leave a colour as it is.
+        let unfinished = film_processing.is_empty()
+            && post_processing.is_empty()
+            && self.hdr.settings().is_plain();
+
+        // A frame that draws nothing into the film skips it. The clear then
+        // writes the background onto the output as the tonemap would have, and
+        // only text and the UI draw over it: the film's clear, its resolve and the
+        // tonemap are full-screen passes a screen of UI alone does not need.
+        let straight = unfinished && !draws_3d && !draws_2d;
+
+        // An offscreen frame of 2D alone skips the film too where its output has a
+        // view that encodes what is written: blended in linear light, as the film
+        // is, in one pass over the output. A colour brighter than white is then
+        // clamped as it is drawn, not once everything over it is. Not
+        // multisampled, since the output is not, and not for a material that
+        // reads the frame so far, which is the film's to copy.
+        let encoding = if unfinished
+            && !draws_3d
+            && draws_2d
+            && offscreen
+            && sample_count == 1
+            && !scene_2d
+                .as_deref()
+                .is_some_and(|scene| scene.data().has_screen_reader())
+        {
+            match self.offscreen_output_target.as_ref() {
+                Some(RenderTarget::Offscreen(output)) => output.encoding_view.clone(),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        let skips_film = straight || encoding.is_some();
+        if !skips_film {
+            self.hdr.resize(w, h, sample_count);
+        }
+
+        // The rasterized scene renders into the HDR film. `color_view` is the MSAA
+        // attachment when multisampling is on, the single-sample HDR texture
+        // otherwise; `resolve_view` is the MSAA resolve destination. A final
+        // tonemap pass converts this HDR image to the LDR output below. A frame
+        // of 2D alone may draw into the output instead.
+        let color_view = match &encoding {
+            Some((view, _)) => view.clone(),
+            None => self.hdr.scene_render_view().clone(),
+        };
         let resolve_view = self.hdr.scene_resolve_view().cloned();
 
         // Only a depth-reading effect samples the depth, and a multisampled depth
@@ -437,31 +499,18 @@ impl Window {
         // scene alpha for snapshots and host-app embedding.
         let force_opaque = !offscreen;
 
-        // A frame that draws nothing into the film skips it: no object, line or
-        // point, no sky, no screen-space effect, no effect chain, and finishing
-        // settings that leave a colour as it is. The clear then writes the
-        // background onto the output as the tonemap would have, and only text
-        // and the UI draw over it: the film's clear, its resolve and the tonemap
-        // are full-screen passes a screen of UI alone does not need.
-        let straight = renderer.is_none()
-            && scene.as_deref().is_none_or(|s| !s.has_objects())
-            && !self.point_renderer.needs_rendering()
-            && !self.polyline_renderer.needs_rendering()
-            && scene_2d.is_none()
-            && !self.point_renderer_2d.needs_rendering()
-            && !self.polyline_renderer_2d.needs_rendering()
-            && !self.skybox.is_set()
-            && self.pending_probe_captures.is_empty()
-            && !self.ssao_enabled
-            && !self.ssr_enabled
-            && !self.dof_enabled
-            && film_processing.is_empty()
-            && post_processing.is_empty()
-            && self.hdr.settings().is_plain();
-
         // Clear the render target at the start of the frame: the film and its
         // depth, or the output itself when the film is skipped. A frame of UI
-        // alone leaves the clear to the UI's own pass.
+        // alone leaves the clear to the UI's own pass, and one of 2D alone to the
+        // 2D scene's, whose pass has no depth.
+        let film_clear = wgpu::Color {
+            r: self.background.r as f64,
+            g: self.background.g as f64,
+            b: self.background.b as f64,
+            a: self.background.a as f64,
+        };
+        let mut scene_2d_clear =
+            (!draws_3d && scene_2d.is_some() && !reads_depth).then_some(film_clear);
         let ui_clear = if self.ui_draws_first(straight) {
             Some(crate::post_processing::HdrSettings::plain_color(
                 self.background,
@@ -470,23 +519,14 @@ impl Window {
         } else {
             None
         };
-        if ui_clear.is_none() {
-            let bg = self.background;
+        if ui_clear.is_none() && scene_2d_clear.is_none() {
             let (clear_view, clear) = if straight {
                 (
                     &frame_view,
-                    crate::post_processing::HdrSettings::plain_color(bg, force_opaque),
+                    crate::post_processing::HdrSettings::plain_color(self.background, force_opaque),
                 )
             } else {
-                (
-                    &color_view,
-                    wgpu::Color {
-                        r: bg.r as f64,
-                        g: bg.g as f64,
-                        b: bg.b as f64,
-                        a: bg.a as f64,
-                    },
-                )
+                (&color_view, film_clear)
             };
             let clear_ts = self.gpu_timer.render_scope("clear");
             let _clear_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -500,7 +540,7 @@ impl Window {
                     },
                     depth_slice: None,
                 })],
-                depth_stencil_attachment: (!straight).then_some(
+                depth_stencil_attachment: (!skips_film).then_some(
                     wgpu::RenderPassDepthStencilAttachment {
                         view: &depth_view,
                         depth_ops: Some(wgpu::Operations {
@@ -793,7 +833,7 @@ impl Window {
 
         // Render the 3D scene using two-phase rendering; a skipped film has
         // nothing to draw in any pass.
-        let passes = if straight { 0 } else { camera.num_passes() };
+        let passes = if draws_3d { camera.num_passes() } else { 0 };
         for pass in 0usize..passes {
             if pass > 0 {
                 // The frame and object uniforms are shared, and `write_buffer` lands
@@ -1128,8 +1168,12 @@ impl Window {
 
         camera.render_complete(&self.canvas);
 
-        // Render the 2D planar scene (into the HDR film, like the 3D scene).
-        {
+        // Render the 2D planar scene (into the HDR film, like the 3D scene, or the
+        // output itself).
+        let format_2d = encoding
+            .as_ref()
+            .map_or_else(Context::render_format, |(_, format)| *format);
+        Context::drawing_in(format_2d, || {
             let reads_screen = scene_2d
                 .as_deref()
                 .is_some_and(|scene| scene.data().has_screen_reader());
@@ -1175,7 +1219,9 @@ impl Window {
                                 view: &color_view,
                                 resolve_target: None,
                                 ops: wgpu::Operations {
-                                    load: wgpu::LoadOp::Load,
+                                    load: scene_2d_clear
+                                        .take()
+                                        .map_or(wgpu::LoadOp::Load, wgpu::LoadOp::Clear),
                                     store: wgpu::StoreOp::Store,
                                 },
                                 depth_slice: None,
@@ -1261,7 +1307,7 @@ impl Window {
                         .render(camera_2d, &mut context_2d_encoder);
                 }
             }
-        }
+        });
 
         let (znear, zfar) = camera.clip_planes();
 
@@ -1275,7 +1321,7 @@ impl Window {
         // one at high resolution on tile-based GPUs, where it is a full extra
         // round-trip of the 4× HDR film. The resolve_target is written regardless of
         // the store op.
-        if let Some(resolve_view) = resolve_view.as_ref().filter(|_| !straight) {
+        if let Some(resolve_view) = resolve_view.as_ref().filter(|_| !skips_film) {
             let resolve_ts = self.gpu_timer.render_scope("resolve");
             let _resolve_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("hdr_msaa_resolve_pass"),
@@ -1530,8 +1576,8 @@ impl Window {
             }
         };
 
-        if straight {
-            // The clear wrote the output already.
+        if skips_film {
+            // The output is written already.
         } else if post_processing.is_empty() {
             resolve(
                 &mut self.hdr,
@@ -1896,6 +1942,9 @@ impl Window {
         // Close the pass opened by any draw_ui/draw_inspector calls this
         // frame so all their shapes are tessellated together.
         self.finish_egui_pass();
+        if clear.is_none() && self.egui_context.renderer.draws_nothing() {
+            return cpu.elapsed();
+        }
         // What the pass laid out in, zoom included, not the display's own
         // scale: tessellation and the screen descriptor both want points.
         let ppp = self.egui_pixels_per_point();

@@ -1379,7 +1379,7 @@ impl Window {
         let (event_send, event_receive) = mpsc::channel();
         let hide = !window_attrs.visible;
         let canvas = Canvas::open(window_attrs, setup, event_send).await;
-        let (width, height) = canvas.size();
+
         // The HDR resolve pass tonemaps into the LDR swapchain. The rasterizer's
         // material pipelines are single-sampled, so the HDR film is too (see the
         // note in `render_single_frame`).
@@ -1423,7 +1423,7 @@ impl Window {
             text_renderer: TextRenderer::new(),
             #[cfg(feature = "egui")]
             egui_context: EguiContext::new(),
-            hdr: HdrPipeline::new(width, height, 1, canvas_surface_format),
+            hdr: HdrPipeline::new(1, 1, 1, canvas_surface_format),
             skybox: crate::renderer::Skybox::new(),
             ssao: None,
             ssao_enabled: false,
@@ -1442,9 +1442,8 @@ impl Window {
             transmission_enabled: true,
             reflector_oit: None,
             reflector_transmission: None,
-            post_process_render_target: framebuffer_manager.new_render_target(width, height, true),
-            post_process_render_target_b: framebuffer_manager
-                .new_render_target(width, height, false),
+            post_process_render_target: framebuffer_manager.new_render_target(1, 1, true),
+            post_process_render_target_b: framebuffer_manager.new_render_target(1, 1, false),
             film_render_targets: None,
             scene_depth: None,
             offscreen_output_target: None,
@@ -1484,7 +1483,7 @@ impl Window {
     ) -> Window {
         let (event_send, event_receive) = mpsc::channel();
         let canvas = Canvas::open_headless(width, height, setup, event_send).await;
-        let (width, height) = canvas.size();
+
         let canvas_surface_format = canvas.surface_format();
         let sample_count = canvas.sample_count();
 
@@ -1524,7 +1523,7 @@ impl Window {
             text_renderer: TextRenderer::new(),
             #[cfg(feature = "egui")]
             egui_context: EguiContext::new(),
-            hdr: HdrPipeline::new(width, height, sample_count, canvas_surface_format),
+            hdr: HdrPipeline::new(1, 1, sample_count, canvas_surface_format),
             skybox: crate::renderer::Skybox::new(),
             ssao: None,
             ssao_enabled: false,
@@ -1543,9 +1542,8 @@ impl Window {
             transmission_enabled: true,
             reflector_oit: None,
             reflector_transmission: None,
-            post_process_render_target: framebuffer_manager.new_render_target(width, height, true),
-            post_process_render_target_b: framebuffer_manager
-                .new_render_target(width, height, false),
+            post_process_render_target: framebuffer_manager.new_render_target(1, 1, true),
+            post_process_render_target_b: framebuffer_manager.new_render_target(1, 1, false),
             film_render_targets: None,
             scene_depth: None,
             offscreen_output_target: None,

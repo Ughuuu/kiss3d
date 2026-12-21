@@ -1,4 +1,4 @@
-//! Lazy, sample-count-keyed render-pipeline cache.
+//! Lazy render-pipeline cache, keyed by sample count and colour format.
 //!
 //! Rasterization pipelines are identical except for their
 //! [`MultisampleState.count`](wgpu::MultisampleState::count), but that count is
@@ -10,8 +10,10 @@
 //! [`PipelineCache`] solves this by storing a *builder* closure that produces a
 //! pipeline for a given sample count, and building each variant lazily on first
 //! use. The result is cached, so toggling MSAA only pays the pipeline-creation
-//! cost once per distinct sample count.
+//! cost once per distinct sample count. The colour format varies the same way: a
+//! builder reads [`Context::render_format`], and the cache keeps one pipeline each.
 
+use crate::context::Context;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -23,7 +25,7 @@ use std::rc::Rc;
 /// pipeline, then call [`get`](Self::get) with `context.sample_count` at draw time.
 pub struct PipelineCache {
     builder: Box<dyn Fn(u32) -> wgpu::RenderPipeline>,
-    cache: RefCell<HashMap<u32, Rc<wgpu::RenderPipeline>>>,
+    cache: RefCell<HashMap<(u32, wgpu::TextureFormat), Rc<wgpu::RenderPipeline>>>,
 }
 
 impl PipelineCache {
@@ -41,13 +43,12 @@ impl PipelineCache {
     /// use. A `sample_count` of 0 is treated as 1 (no multisampling).
     pub fn get(&self, sample_count: u32) -> Rc<wgpu::RenderPipeline> {
         let sample_count = sample_count.max(1);
-        if let Some(pipeline) = self.cache.borrow().get(&sample_count) {
+        let key = (sample_count, Context::render_format());
+        if let Some(pipeline) = self.cache.borrow().get(&key) {
             return pipeline.clone();
         }
         let pipeline = Rc::new((self.builder)(sample_count));
-        self.cache
-            .borrow_mut()
-            .insert(sample_count, pipeline.clone());
+        self.cache.borrow_mut().insert(key, pipeline.clone());
         pipeline
     }
 }

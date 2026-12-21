@@ -309,6 +309,72 @@ struct HdrTargets {
     bloom_mips: Vec<BloomMip>,
 }
 
+/// The tonemap pass, writing `format`.
+fn build_tonemap(
+    layout: &wgpu::BindGroupLayout,
+    format: wgpu::TextureFormat,
+) -> wgpu::RenderPipeline {
+    let ctxt = Context::get();
+    let vertex_layout = Some(wgpu::VertexBufferLayout {
+        array_stride: std::mem::size_of::<QuadVertex>() as wgpu::BufferAddress,
+        step_mode: wgpu::VertexStepMode::Vertex,
+        attributes: &[wgpu::VertexAttribute {
+            offset: 0,
+            shader_location: 0,
+            format: wgpu::VertexFormat::Float32x2,
+        }],
+    });
+
+    // `hdr_tonemap` imports the shared `apply_tonemap` from the `tonemap_ops`
+    // WESL module (composed here instead of source concatenation).
+    let tonemap_wgsl = crate::builtin::linked("package::hdr_tonemap", &[]);
+    let tonemap_shader = ctxt.create_shader_module(Some("hdr_tonemap_shader"), tonemap_wgsl);
+
+    let tonemap_pipeline_layout = ctxt.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("hdr_tonemap_pipeline_layout"),
+        bind_group_layouts: &[Some(layout)],
+        immediate_size: 0,
+    });
+
+    ctxt.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("hdr_tonemap_pipeline"),
+        layout: Some(&tonemap_pipeline_layout),
+        vertex: wgpu::VertexState {
+            module: &tonemap_shader,
+            entry_point: Some("vs_main"),
+            buffers: std::slice::from_ref(&vertex_layout),
+            compilation_options: Default::default(),
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: &tonemap_shader,
+            entry_point: Some("fs_main"),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend: None,
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+            compilation_options: Default::default(),
+        }),
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleStrip,
+            strip_index_format: None,
+            front_face: wgpu::FrontFace::Ccw,
+            cull_mode: None,
+            polygon_mode: wgpu::PolygonMode::Fill,
+            unclipped_depth: false,
+            conservative: false,
+        },
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState {
+            count: 1,
+            mask: !0,
+            alpha_to_coverage_enabled: false,
+        },
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
 /// Compile the bloom chain. Called the first time a frame draws bloom.
 fn build_bloom(bloom_layout: &wgpu::BindGroupLayout) -> BloomPipelines {
     let ctxt = Context::get();
@@ -514,7 +580,10 @@ pub struct HdrPipeline {
     // projects never run.
     bloom: std::cell::OnceCell<BloomPipelines>,
     tonemap_layout: wgpu::BindGroupLayout,
-    tonemap_pipeline: wgpu::RenderPipeline,
+    // Built the first frame that is finished through it: a frame of UI alone, or an
+    // offscreen one of 2D alone, never is.
+    tonemap: std::cell::OnceCell<wgpu::RenderPipeline>,
+    output_format: wgpu::TextureFormat,
 
     // Tony McMapface 48³ display-transform LUT (sampled by the tonemap pass).
     _tony_lut_texture: wgpu::Texture,
@@ -596,16 +665,6 @@ impl HdrPipeline {
                     count: None,
                 },
             ],
-        });
-
-        let vertex_layout = Some(wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<QuadVertex>() as wgpu::BufferAddress,
-            step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &[wgpu::VertexAttribute {
-                offset: 0,
-                shader_location: 0,
-                format: wgpu::VertexFormat::Float32x2,
-            }],
         });
 
         // Tonemap bind group: scene texture + sampler, bloom texture + sampler, uniforms.
@@ -702,56 +761,6 @@ impl HdrPipeline {
             min_filter: wgpu::FilterMode::Linear,
             mipmap_filter: wgpu::MipmapFilterMode::Nearest,
             ..Default::default()
-        });
-
-        // `hdr_tonemap` imports the shared `apply_tonemap` from the `tonemap_ops`
-        // WESL module (composed here instead of source concatenation).
-        let tonemap_wgsl = crate::builtin::linked("package::hdr_tonemap", &[]);
-        let tonemap_shader = ctxt.create_shader_module(Some("hdr_tonemap_shader"), tonemap_wgsl);
-
-        let tonemap_pipeline_layout =
-            ctxt.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("hdr_tonemap_pipeline_layout"),
-                bind_group_layouts: &[Some(&tonemap_layout)],
-                immediate_size: 0,
-            });
-
-        let tonemap_pipeline = ctxt.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("hdr_tonemap_pipeline"),
-            layout: Some(&tonemap_pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &tonemap_shader,
-                entry_point: Some("vs_main"),
-                buffers: std::slice::from_ref(&vertex_layout),
-                compilation_options: Default::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &tonemap_shader,
-                entry_point: Some("fs_main"),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: output_format,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-                compilation_options: Default::default(),
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleStrip,
-                strip_index_format: None,
-                front_face: wgpu::FrontFace::Ccw,
-                cull_mode: None,
-                polygon_mode: wgpu::PolygonMode::Fill,
-                unclipped_depth: false,
-                conservative: false,
-            },
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState {
-                count: 1,
-                mask: !0,
-                alpha_to_coverage_enabled: false,
-            },
-            multiview_mask: None,
-            cache: None,
         });
 
         // OIT composite: reads the accum + revealage targets and blends the resolved
@@ -929,7 +938,8 @@ impl HdrPipeline {
             bloom_layout,
             bloom: std::cell::OnceCell::new(),
             tonemap_layout,
-            tonemap_pipeline,
+            tonemap: std::cell::OnceCell::new(),
+            output_format,
             _tony_lut_texture: tony_lut,
             tony_lut_view,
             tony_sampler,
@@ -1780,7 +1790,10 @@ impl HdrPipeline {
             occlusion_query_set: None,
             multiview_mask: None,
         });
-        pass.set_pipeline(&self.tonemap_pipeline);
+        pass.set_pipeline(
+            self.tonemap
+                .get_or_init(|| build_tonemap(&self.tonemap_layout, self.output_format)),
+        );
         pass.set_bind_group(0, &bind_group, &[]);
         pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
         pass.draw(0..4, 0..1);

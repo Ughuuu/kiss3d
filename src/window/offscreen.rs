@@ -494,6 +494,7 @@ mod tests {
     use super::OffscreenSurface;
     use crate::camera::{CoordinateSystem2d, FixedView2d, OrbitCamera3d};
     use crate::color::Color;
+    use crate::context::Context;
     use crate::scene::{SceneNode2d, SceneNode3d};
     use crate::test_gpu::{luma_at, on_gpu, on_gpu_with};
     use crate::window::{CanvasSetup, NumSamples};
@@ -574,6 +575,101 @@ mod tests {
                 let names: Vec<&str> = steps.iter().map(|(name, _)| *name).collect();
                 assert_eq!(names, ["egui"], "one pass, the UI's");
             }
+        });
+    }
+
+    /// Overlapping see-through shapes and an edge, drawn by a 2D frame.
+    async fn draw_flat(surface: &mut OffscreenSurface) -> Vec<[u8; 3]> {
+        surface.set_background_color(Color::new(0.2, 0.4, 0.8, 1.0));
+        let mut flat = SceneNode2d::empty();
+        flat.add_rectangle(30.0, 30.0)
+            .set_color(Color::new(1.0, 0.3, 0.05, 0.5));
+        flat.add_circle(12.0)
+            .set_position(glamx::Vec2::new(10.0, 6.0))
+            .set_color(Color::new(0.02, 0.9, 0.4, 0.35));
+        let mut camera = FixedView2d::new(CoordinateSystem2d::default(), false);
+        // Twice: GPU pass times are read back a frame late.
+        for _ in 0..3 {
+            surface.render_2d(&mut flat, &mut camera).await;
+        }
+        surface.snap_image().pixels().map(|p| p.0).collect()
+    }
+
+    /// The names of the GPU passes the last timed frame ran, where it is timed.
+    fn passes(surface: &OffscreenSurface) -> Option<Vec<&'static str>> {
+        let timings = surface.window().render_timings().expect("a frame drew");
+        let steps = timings.gpu_steps.as_ref()?;
+        Some(steps.iter().map(|(name, _)| *name).collect())
+    }
+
+    /// A frame of 2D alone is one pass over the output, and shows what the same
+    /// frame through the film does.
+    #[test]
+    fn a_frame_of_2d_alone_is_one_pass_and_looks_as_through_the_film() {
+        on_gpu(64, 64, async |surface| {
+            surface.set_tonemap(crate::post_processing::Tonemap::None);
+            if Context::get()
+                .encoding_format(surface.window().canvas().surface_format())
+                .is_none()
+            {
+                return;
+            }
+            let straight = draw_flat(surface).await;
+            assert_eq!(surface.window().hdr.scene_texture().width(), 1, "no film");
+            if let Some(names) = passes(surface) {
+                assert_eq!(names, ["2d"]);
+            }
+            // An exposure this close to 1 changes no byte, but is a finish.
+            surface.window_mut().hdr_settings_mut().exposure = 1.000_001;
+            let filmed = draw_flat(surface).await;
+            assert_eq!(surface.window().hdr.scene_texture().width(), 64);
+            // Once more: the picture read back is what delivers the pass times.
+            draw_flat(surface).await;
+            if let Some(names) = passes(surface) {
+                assert_eq!(names, ["2d", "tonemap"], "no 3D stage, no clear");
+            }
+            for (a, b) in straight.iter().zip(&filmed) {
+                for (a, b) in a.iter().zip(b) {
+                    assert!(
+                        a.abs_diff(*b) <= 1,
+                        "{} straight, {} through the film",
+                        a,
+                        b
+                    );
+                }
+            }
+        });
+    }
+
+    /// The same material draws into the film and into the output, one frame
+    /// after the other.
+    #[test]
+    fn frames_of_2d_alone_and_with_3d_take_turns() {
+        on_gpu(64, 64, async |surface| {
+            surface.set_tonemap(crate::post_processing::Tonemap::None);
+            let alone = draw_flat(surface).await;
+            let mut scene = SceneNode3d::empty();
+            scene
+                .add_cube(1.0, 1.0, 1.0)
+                .set_emissive(Color::new(4.0, 4.0, 4.0, 1.0));
+            let mut flat = SceneNode2d::empty();
+            flat.add_rectangle(8.0, 8.0)
+                .set_position(glamx::Vec2::new(-24.0, 24.0));
+            let mut camera = OrbitCamera3d::new(Vec3::new(0.0, 0.0, 6.0), Vec3::ZERO);
+            let mut camera_2d = FixedView2d::new(CoordinateSystem2d::default(), false);
+            surface
+                .render(
+                    Some(&mut scene),
+                    Some(&mut flat),
+                    Some(&mut camera),
+                    Some(&mut camera_2d),
+                    None,
+                    None,
+                )
+                .await;
+            assert!(luma_at(surface, 32, 32) > 0.5, "the cube");
+            assert!(luma_at(surface, 8, 8) > 0.5, "the rectangle over it");
+            assert_eq!(draw_flat(surface).await, alone);
         });
     }
 
