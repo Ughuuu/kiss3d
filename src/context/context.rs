@@ -3,7 +3,10 @@
 //! This module provides a global wgpu context that can be initialized and reset
 //! across window recreations.
 
+use std::any::{Any, TypeId};
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -18,6 +21,8 @@ thread_local! {
     static WINDOW_COUNT: Cell<usize> = const { Cell::new(0) };
     // What building shaders has cost this thread since `take_shader_builds` last looked.
     static SHADER_BUILDS: Cell<ShaderBuilds> = const { Cell::new(ShaderBuilds::NONE) };
+    // What `Context::shared` made on the context there is, by type.
+    static SHARED: RefCell<HashMap<TypeId, Rc<dyn Any>>> = RefCell::new(HashMap::new());
     // The colour format of the pass being drawn (see `Context::render_format`).
     static RENDER_FORMAT: Cell<wgpu::TextureFormat> =
         const { Cell::new(crate::post_processing::HDR_FORMAT) };
@@ -169,6 +174,8 @@ impl Context {
     /// `get()` will panic until `init()` is called again.
     pub fn reset() {
         crate::builtin::deform::reset_globals();
+        // Out of the cell before it is dropped: a destructor may look in it.
+        drop(SHARED.with(RefCell::take));
         CONTEXT_SINGLETON.with(|cell| {
             // Explicitly destroy the device before dropping the context.
             // This ensures WebGPU resources are released immediately rather than
@@ -179,6 +186,21 @@ impl Context {
             }
             *cell.borrow_mut() = None;
         });
+    }
+
+    /// The one `T` of this context, made by `make` the first time it is asked for
+    /// and dropped with the context: what materials of one kind draw through, their
+    /// pipelines and layouts, which belong to the device they were made on.
+    pub fn shared<T: 'static>(make: impl FnOnce() -> T) -> Rc<T> {
+        let key = TypeId::of::<T>();
+        let held = SHARED.with(|shared| shared.borrow().get(&key).cloned());
+        let held = held.unwrap_or_else(|| {
+            // No borrow is held while it is made: it may ask for another.
+            let made: Rc<dyn Any> = Rc::new(make());
+            SHARED.with(|shared| shared.borrow_mut().insert(key, Rc::clone(&made)));
+            made
+        });
+        held.downcast().expect("held under its own type")
     }
 
     /// Increments the window reference count.
@@ -524,5 +546,26 @@ impl Context {
                 .flags
                 .contains(wgpu::DownlevelFlags::VIEW_FORMATS))
         .then_some(encoding)
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod shared_tests {
+    use super::*;
+    use crate::test_gpu::on_gpu;
+
+    struct Kept(u32);
+
+    /// What was made on a device is made again on the next one, never handed over.
+    #[test]
+    fn a_context_makes_what_it_shares_once_and_drops_it_as_it_ends() {
+        for run in 0..2 {
+            on_gpu(8, 8, async |_surface| {
+                let first = Context::shared(|| Kept(run));
+                let again = Context::shared(|| Kept(99));
+                assert!(Rc::ptr_eq(&first, &again));
+                assert_eq!(again.0, run, "kept from the context before");
+            });
+        }
     }
 }
