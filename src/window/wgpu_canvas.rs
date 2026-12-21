@@ -963,7 +963,7 @@ impl WgpuCanvas {
                     label: Some("kiss3d device"),
                     required_features,
                     required_limits: limits,
-                    memory_hints: wgpu::MemoryHints::default(),
+                    memory_hints: memory_hints(),
                     trace: wgpu::Trace::Off,
                     experimental_features: experimental_features(required_features),
                 })
@@ -1430,7 +1430,7 @@ impl WgpuCanvas {
                     // the path tracer and shadow-mapped material have enough bind
                     // groups and per-stage storage buffers.
                     required_limits: adapter.limits(),
-                    memory_hints: wgpu::MemoryHints::default(),
+                    memory_hints: memory_hints(),
                     trace: wgpu::Trace::Off,
                     experimental_features: experimental_features(required_features),
                 })
@@ -3770,6 +3770,18 @@ fn canvas_layout_size(window: &winit::window::Window) -> Option<winit::dpi::Phys
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let height = (f64::from(canvas.client_height()) * scale).round() as u32;
     (width > 0 && height > 0).then_some(winit::dpi::PhysicalSize::new(width, height))
+}
+
+/// How the device takes memory from the driver. A phone's GPU shares the memory
+/// the system runs in, and a Vulkan allocation is resident whole: blocks of 128
+/// to 256 MB, one per kind of memory, took over a gigabyte for a few pictures,
+/// and taking one stopped the frame for seconds while the system made room.
+fn memory_hints() -> wgpu::MemoryHints {
+    if cfg!(target_os = "android") {
+        wgpu::MemoryHints::MemoryUsage
+    } else {
+        wgpu::MemoryHints::Performance
+    }
 }
 
 /// The backends to ask for an adapter, first to last. Android asks one at a

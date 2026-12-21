@@ -69,7 +69,7 @@ impl PointRenderer3d {
                     binding: 1,
                     visibility: wgpu::ShaderStages::VERTEX,
                     ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        ty: ctxt.vertex_storage_binding(),
                         has_dynamic_offset: false,
                         min_binding_size: None,
                     },
@@ -175,7 +175,11 @@ impl PointRenderer3d {
 
     /// Adds a point to be drawn during the next frame. Points are not persistent between frames.
     /// This method must be called for each point to draw, and at each update loop iteration.
+    /// A device whose vertex shaders read no storage buffer draws none.
     pub fn draw_point(&mut self, pt: Vec3, color: Color, size: f32) {
+        if !Context::get().supports_vertex_storage() {
+            return;
+        }
         self.points.push(PointData {
             position: pt.into(),
             size,

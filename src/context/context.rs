@@ -438,17 +438,42 @@ impl Context {
             && self.device.limits().max_storage_buffers_per_shader_stage >= 3
     }
 
+    /// Whether a vertex shader can read a storage buffer.
+    ///
+    /// A runtime check beside the per-stage limit, which does not say: an OpenGL
+    /// ES driver may give the fragment stage storage buffers and the vertex stage
+    /// none (Mali's do), and wgpu then reports the fragment stage's count.
+    pub fn supports_vertex_storage(&self) -> bool {
+        self.adapter
+            .get_downlevel_capabilities()
+            .flags
+            .contains(wgpu::DownlevelFlags::VERTEX_STORAGE)
+    }
+
+    /// The type of a storage buffer a vertex shader reads, for a bind group
+    /// layout built whether or not anything is drawn with it. A device without
+    /// vertex storage refuses such a layout, so it gets a uniform's instead, and
+    /// what draws with it must check [`Self::supports_vertex_storage`] first.
+    pub(crate) fn vertex_storage_binding(&self) -> wgpu::BufferBindingType {
+        if self.supports_vertex_storage() {
+            wgpu::BufferBindingType::Storage { read_only: true }
+        } else {
+            wgpu::BufferBindingType::Uniform
+        }
+    }
+
     /// Whether this device can run GPU skinning and morph targets.
     ///
     /// The deform bind group is five read-only storage buffers in the vertex
     /// stage (palette, joints, weights, morph positions, morph normals).
-    /// WebGL2 has no vertex storage buffers at all and Android's GLES tops out
-    /// at four, so on those targets the deform pipelines are never built and
-    /// skinned/morphed meshes draw in their rest pose. A runtime check for the
-    /// same reason as clustered lighting: the capable and incapable backends
-    /// share compile targets.
+    /// WebGL2 has no vertex storage buffers at all and Android's GLES has none
+    /// or tops out at four, so on those targets the deform pipelines are never
+    /// built and skinned/morphed meshes draw in their rest pose. A runtime check
+    /// for the same reason as clustered lighting: the capable and incapable
+    /// backends share compile targets.
     pub fn supports_deform(&self) -> bool {
         self.device.limits().max_storage_buffers_per_shader_stage >= 5
+            && self.supports_vertex_storage()
     }
 
     /// The internal floating-point color format the rasterizer renders into.

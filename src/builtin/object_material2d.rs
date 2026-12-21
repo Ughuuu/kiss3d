@@ -495,7 +495,7 @@ impl ObjectMaterial2d {
                         binding: 1,
                         visibility: wgpu::ShaderStages::VERTEX,
                         ty: wgpu::BindingType::Buffer {
-                            ty: wgpu::BufferBindingType::Storage { read_only: true },
+                            ty: ctxt.vertex_storage_binding(),
                             has_dynamic_offset: false,
                             min_binding_size: None,
                         },
@@ -657,7 +657,7 @@ impl ObjectMaterial2d {
                         binding: 1,
                         visibility: wgpu::ShaderStages::VERTEX,
                         ty: wgpu::BindingType::Buffer {
-                            ty: wgpu::BufferBindingType::Storage { read_only: true },
+                            ty: ctxt.vertex_storage_binding(),
                             has_dynamic_offset: false,
                             min_binding_size: None,
                         },
@@ -1209,7 +1209,7 @@ impl Material2d for ObjectMaterial2d {
 
         // Wireframe rendering uniforms
         gpu_data.wireframe_prepared = false;
-        if data.lines_width() > 0.0 {
+        if data.lines_width() > 0.0 && Context::get().supports_vertex_storage() {
             // Build edges from mesh if needed
             let faces_len = mesh.faces().read().unwrap().len();
             let faces_hash = faces_len as u64;
@@ -1330,7 +1330,7 @@ impl Material2d for ObjectMaterial2d {
 
         // Point rendering uniforms
         gpu_data.points_prepared = false;
-        if data.points_size() > 0.0 {
+        if data.points_size() > 0.0 && Context::get().supports_vertex_storage() {
             // Build vertex list from mesh if needed
             let coords_len = mesh.coords().read().unwrap().len();
             let coords_hash = coords_len as u64;

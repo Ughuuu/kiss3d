@@ -1672,7 +1672,7 @@ impl ObjectMaterial {
                         binding: 1,
                         visibility: wgpu::ShaderStages::VERTEX,
                         ty: wgpu::BindingType::Buffer {
-                            ty: wgpu::BufferBindingType::Storage { read_only: true },
+                            ty: ctxt.vertex_storage_binding(),
                             has_dynamic_offset: false,
                             min_binding_size: None,
                         },
@@ -1853,7 +1853,7 @@ impl ObjectMaterial {
                         binding: 1,
                         visibility: wgpu::ShaderStages::VERTEX,
                         ty: wgpu::BindingType::Buffer {
-                            ty: wgpu::BufferBindingType::Storage { read_only: true },
+                            ty: ctxt.vertex_storage_binding(),
                             has_dynamic_offset: false,
                             min_binding_size: None,
                         },
@@ -2926,7 +2926,7 @@ impl Material3d for ObjectMaterial {
         gpu_data.object_uniform_offset = Some(object_offset);
 
         // Prepare wireframe model uniforms if needed (view uniforms are shared)
-        let render_wireframe = data.lines_width() > 0.0;
+        let render_wireframe = data.lines_width() > 0.0 && Context::get().supports_vertex_storage();
         if render_wireframe {
             // Compute model uniforms (num_edges will be set in render when mesh is available)
             let wireframe_color = data.lines_color().unwrap_or(data.color());
@@ -2959,7 +2959,7 @@ impl Material3d for ObjectMaterial {
         }
 
         // Prepare points model uniforms if needed (view uniforms are shared)
-        let render_points = data.points_size() > 0.0;
+        let render_points = data.points_size() > 0.0 && Context::get().supports_vertex_storage();
         if render_points {
             // Compute model uniforms (num_vertices will be set in render when mesh is available)
             let points_color = data.points_color().unwrap_or(data.color());
@@ -3223,8 +3223,10 @@ impl Material3d for ObjectMaterial {
                 crate::resource::RenderPhase::Transmission => glass,
             };
         let in_opaque_phase = context.phase == crate::resource::RenderPhase::Opaque;
-        let render_wireframe = in_opaque_phase && data.lines_width() > 0.0;
-        let render_points = in_opaque_phase && data.points_size() > 0.0;
+        let render_wireframe =
+            in_opaque_phase && data.lines_width() > 0.0 && Context::get().supports_vertex_storage();
+        let render_points =
+            in_opaque_phase && data.points_size() > 0.0 && Context::get().supports_vertex_storage();
 
         // Nothing to render
         if !render_surface && !render_wireframe && !render_points {
