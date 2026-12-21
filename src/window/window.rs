@@ -86,7 +86,7 @@ pub struct Window {
     /// HDR film + tonemap + bloom resolve stage for the rasterizer. The scene is
     /// rendered into its `Rgba16Float` target, then tonemapped into the LDR
     /// swapchain/offscreen output. See [`HdrPipeline`].
-    pub(super) hdr: HdrPipeline,
+    pub(crate) hdr: HdrPipeline,
     /// Equirectangular skybox drawn as the rasterizer's scene background.
     pub(super) skybox: crate::renderer::Skybox,
     /// Screen-space ambient occlusion (created on first enable).

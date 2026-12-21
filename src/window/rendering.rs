@@ -1075,16 +1075,16 @@ impl Window {
                     // Under MSAA the geometry pass renders into the multisampled accum/
                     // revealage attachments and resolves into their single-sample copies,
                     // which `composite_oit` then samples.
-                    let oit_accum_resolve = self.hdr.oit_accum_resolve_view();
-                    let oit_reveal_resolve = self.hdr.oit_reveal_resolve_view();
+                    self.hdr.ensure_oit();
+                    let [accum, reveal] = self.hdr.oit_attachments().expect("made above");
                     let oit_ts = self.gpu_timer.render_scope("transparent");
                     let mut oit_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                         label: Some("oit_geometry_pass"),
                         color_attachments: &[
                             // accum: cleared to 0 (additive).
                             Some(wgpu::RenderPassColorAttachment {
-                                view: self.hdr.oit_accum_view(),
-                                resolve_target: oit_accum_resolve,
+                                view: accum.view,
+                                resolve_target: accum.resolve,
                                 ops: wgpu::Operations {
                                     load: accum_load,
                                     store: wgpu::StoreOp::Store,
@@ -1093,8 +1093,8 @@ impl Window {
                             }),
                             // revealage: cleared to 1 (nothing occluded yet).
                             Some(wgpu::RenderPassColorAttachment {
-                                view: self.hdr.oit_reveal_view(),
-                                resolve_target: oit_reveal_resolve,
+                                view: reveal.view,
+                                resolve_target: reveal.resolve,
                                 ops: wgpu::Operations {
                                     load: reveal_load,
                                     store: wgpu::StoreOp::Store,

@@ -270,6 +270,10 @@ pub struct ShadowMapper {
     /// Atlas layers allocated (`1..=MAX_SHADOW_VIEWS`); lights whose views do not
     /// fit keep lighting without shadows.
     atlas_layers: u32,
+    /// Whether the atlases are at their size. They hold `resolution² × layers × 8`
+    /// bytes, half a gigabyte at the defaults, and a phone's driver takes that at
+    /// once: until something casts, texel-sized ones stand in for the bind group.
+    atlases_made: bool,
     /// Slope-scaled-ish constant depth bias used by the PCF comparison.
     depth_bias: f32,
     /// Rasterizer depth bias `(constant, slope_scale)` baked into the depth pipelines.
@@ -361,9 +365,9 @@ impl ShadowMapper {
         let atlas_layers = DEFAULT_SHADOW_VIEWS;
 
         let raster_bias = DEFAULT_SHADOW_RASTER_BIAS;
-        let (atlas, layer_views, array_view) = Self::create_atlas(&ctxt, resolution, atlas_layers);
+        let (atlas, layer_views, array_view) = Self::create_atlas(&ctxt, 1, MIN_ATLAS_LAYERS);
         let (transmittance_atlas, transmittance_layer_views, transmittance_array_view) =
-            Self::create_transmittance_atlas(&ctxt, resolution, atlas_layers);
+            Self::create_transmittance_atlas(&ctxt, 1, MIN_ATLAS_LAYERS);
 
         // Comparison sampler: hardware does the depth test and (with linear
         // filtering) bilinear PCF across the 2x2 neighborhood per tap.
@@ -523,6 +527,7 @@ impl ShadowMapper {
             enabled: true,
             resolution,
             atlas_layers,
+            atlases_made: false,
             depth_bias: DEFAULT_SHADOW_DEPTH_BIAS,
             raster_bias,
             softness: 1.0,
@@ -1411,7 +1416,7 @@ impl ShadowMapper {
 
     /// Builds what this frame's casters draw with, if it is not built yet. A driver
     /// takes hundreds of milliseconds over a pipeline it has not seen, so a scene
-    /// that casts no shadow compiles none of these.
+    /// that casts no shadow compiles none of these, nor takes the atlases' memory.
     ///
     /// The deformed pipelines bind the deform data as a 3rd bind group (4th for
     /// transmittance, which also needs the albedo texture), so they stay within
@@ -1423,13 +1428,12 @@ impl ShadowMapper {
     /// both the color and shadow passes. Where the device cannot bind the deform group
     /// (WebGL2, Android GLES; see `Context::supports_deform`) the color pass draws rest
     /// poses too, so a rest-pose shadow map is consistent rather than acne-prone.
-    fn ensure_caster_pipelines(
-        &mut self,
-        has_transparent: bool,
-        has_cutout: bool,
-        has_deformed: bool,
-    ) {
+    fn ensure_casting(&mut self, has_transparent: bool, has_cutout: bool, has_deformed: bool) {
         let ctxt = Context::get();
+        if !self.atlases_made {
+            self.atlases_made = true;
+            self.reallocate_atlases();
+        }
         if self.depth_pipeline.is_none() {
             self.depth_pipeline = Some(Self::create_depth_pipeline(
                 &ctxt,
@@ -1527,7 +1531,11 @@ impl ShadowMapper {
         self.reallocate_atlases();
     }
 
+    /// Makes the atlases at the size now set, unless nothing has cast yet.
     fn reallocate_atlases(&mut self) {
+        if !self.atlases_made {
+            return;
+        }
         let ctxt = Context::get();
         let (atlas, layer_views, array_view) =
             Self::create_atlas(&ctxt, self.resolution, self.atlas_layers);
@@ -1727,7 +1735,7 @@ impl ShadowMapper {
             return;
         }
 
-        self.ensure_caster_pipelines(has_transparent, has_cutout, has_deformed);
+        self.ensure_casting(has_transparent, has_cutout, has_deformed);
 
         // Upload per-view matrices into the dynamic buffer (one aligned slot each).
         self.ensure_view_capacity(views.len() as u64);
@@ -2311,6 +2319,26 @@ mod tests {
             assert_eq!(window.shadow_depth_bias(), 0.0012);
             assert_eq!(window.shadow_raster_bias(), (1, 1.75));
             assert_eq!(window.shadow_atlas_layers(), 16);
+        });
+    }
+
+    #[test]
+    fn only_a_caster_takes_the_atlases_memory() {
+        on_gpu(32, 32, async |surface| {
+            surface.set_shadow_resolution(128);
+            let atlas = |surface: &crate::window::OffscreenSurface| {
+                let size = surface.window().shadow_mapper().atlas.size();
+                (size.width, size.depth_or_array_layers)
+            };
+            let mut camera = OrbitCamera3d::new(Vec3::new(0.0, 6.0, 8.0), Vec3::ZERO);
+            surface
+                .render_3d(&mut lit_cube_on_ground(0), &mut camera)
+                .await;
+            assert_eq!(atlas(surface), (1, 2));
+            surface
+                .render_3d(&mut lit_cube_on_ground(1), &mut camera)
+                .await;
+            assert_eq!(atlas(surface), (128, 16));
         });
     }
 

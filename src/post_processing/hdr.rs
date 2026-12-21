@@ -273,25 +273,40 @@ struct BloomMip {
 
 /// The set of GPU textures (re)created together when the size or sample count
 /// changes.
+/// Weighted-blended OIT targets: premultiplied weighted color accumulator and
+/// revealage. The transparent geometry pass renders into these; `composite_oit`
+/// samples them (always the single-sample copies) and blends the result over the
+/// opaque HDR scene. When MSAA is active, the geometry pass renders into the
+/// multisampled `*_msaa` attachments and resolves into the single-sample ones.
+struct OitTargets {
+    accum: wgpu::TextureView,
+    reveal: wgpu::TextureView,
+    accum_msaa: Option<wgpu::TextureView>,
+    reveal_msaa: Option<wgpu::TextureView>,
+}
+
+/// One OIT color attachment: the view drawn into, and the single-sample one it
+/// resolves into under MSAA.
+pub(crate) struct OitAttachment<'a> {
+    pub view: &'a wgpu::TextureView,
+    pub resolve: Option<&'a wgpu::TextureView>,
+}
+
+impl<'a> OitAttachment<'a> {
+    fn of(single: &'a wgpu::TextureView, msaa: Option<&'a wgpu::TextureView>) -> Self {
+        Self {
+            view: msaa.unwrap_or(single),
+            resolve: msaa.map(|_| single),
+        }
+    }
+}
+
 struct HdrTargets {
     scene_texture: wgpu::Texture,
     scene_view: wgpu::TextureView,
     scene_msaa_texture: Option<wgpu::Texture>,
     scene_msaa_view: Option<wgpu::TextureView>,
     bloom_mips: Vec<BloomMip>,
-    // Weighted-blended OIT targets: premultiplied weighted color accumulator and
-    // revealage. The transparent geometry pass renders into these; `composite_oit`
-    // samples them (always the single-sample copies) and blends the result over the
-    // opaque HDR scene. When MSAA is active, the geometry pass renders into the
-    // multisampled `*_msaa` attachments and resolves into the single-sample ones.
-    oit_accum_texture: wgpu::Texture,
-    oit_accum_view: wgpu::TextureView,
-    oit_reveal_texture: wgpu::Texture,
-    oit_reveal_view: wgpu::TextureView,
-    oit_accum_msaa_texture: Option<wgpu::Texture>,
-    oit_accum_msaa_view: Option<wgpu::TextureView>,
-    oit_reveal_msaa_texture: Option<wgpu::Texture>,
-    oit_reveal_msaa_view: Option<wgpu::TextureView>,
 }
 
 /// Compile the bloom chain. Called the first time a frame draws bloom.
@@ -482,18 +497,9 @@ pub struct HdrPipeline {
     // Bloom mip chain (single-sample HDR), smallest first index is mip 0 = half res.
     bloom_mips: Vec<BloomMip>,
 
-    // Weighted-blended OIT targets + composite pipeline. The `*_view`s are the
-    // single-sample targets the composite samples; the `*_msaa_view`s (present only
-    // under MSAA) are the multisampled render targets the geometry pass draws into
-    // and resolves from.
-    _oit_accum_texture: wgpu::Texture,
-    oit_accum_view: wgpu::TextureView,
-    _oit_reveal_texture: wgpu::Texture,
-    oit_reveal_view: wgpu::TextureView,
-    _oit_accum_msaa_texture: Option<wgpu::Texture>,
-    oit_accum_msaa_view: Option<wgpu::TextureView>,
-    _oit_reveal_msaa_texture: Option<wgpu::Texture>,
-    oit_reveal_msaa_view: Option<wgpu::TextureView>,
+    // Weighted-blended OIT targets + composite pipeline, both made when something
+    // transparent is first drawn at this size (`ensure_oit`).
+    oit: Option<OitTargets>,
     oit_layout: wgpu::BindGroupLayout,
     // Rebuilt whenever the sample count changes, since its `MultisampleState.count`
     // must match the (MSAA) HDR scene attachment it composites into.
@@ -916,14 +922,7 @@ impl HdrPipeline {
             _scene_msaa_texture: targets.scene_msaa_texture,
             scene_msaa_view: targets.scene_msaa_view,
             bloom_mips: targets.bloom_mips,
-            _oit_accum_texture: targets.oit_accum_texture,
-            oit_accum_view: targets.oit_accum_view,
-            _oit_reveal_texture: targets.oit_reveal_texture,
-            oit_reveal_view: targets.oit_reveal_view,
-            _oit_accum_msaa_texture: targets.oit_accum_msaa_texture,
-            oit_accum_msaa_view: targets.oit_accum_msaa_view,
-            _oit_reveal_msaa_texture: targets.oit_reveal_msaa_texture,
-            oit_reveal_msaa_view: targets.oit_reveal_msaa_view,
+            oit: None,
             oit_layout,
             oit_composite_pipeline: None,
             sampler,
@@ -1131,63 +1130,12 @@ impl HdrPipeline {
 
         let bloom_mips = Self::create_bloom_mips(width, height, bloom_mips);
 
-        // Weighted-blended OIT targets. The single-sample copies are always present
-        // (the composite samples them); under MSAA they double as the geometry pass's
-        // resolve destinations.
-        let make_oit = |label: &str, format: wgpu::TextureFormat, samples: u32| {
-            let tex = ctxt.create_texture(&wgpu::TextureDescriptor {
-                label: Some(label),
-                size: wgpu::Extent3d {
-                    width,
-                    height,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: samples,
-                dimension: wgpu::TextureDimension::D2,
-                format,
-                // The MSAA attachments are only ever rendered into and resolved, never
-                // sampled, so they don't need TEXTURE_BINDING.
-                usage: if samples > 1 {
-                    wgpu::TextureUsages::RENDER_ATTACHMENT
-                } else {
-                    wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING
-                },
-                view_formats: &[],
-            });
-            let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
-            (tex, view)
-        };
-        let (oit_accum_texture, oit_accum_view) = make_oit("hdr_oit_accum", OIT_ACCUM_FORMAT, 1);
-        let (oit_reveal_texture, oit_reveal_view) =
-            make_oit("hdr_oit_reveal", OIT_REVEAL_FORMAT, 1);
-        let (
-            oit_accum_msaa_texture,
-            oit_accum_msaa_view,
-            oit_reveal_msaa_texture,
-            oit_reveal_msaa_view,
-        ) = if sample_count > 1 {
-            let (at, av) = make_oit("hdr_oit_accum_msaa", OIT_ACCUM_FORMAT, sample_count);
-            let (rt, rv) = make_oit("hdr_oit_reveal_msaa", OIT_REVEAL_FORMAT, sample_count);
-            (Some(at), Some(av), Some(rt), Some(rv))
-        } else {
-            (None, None, None, None)
-        };
-
         HdrTargets {
             scene_texture,
             scene_view,
             scene_msaa_texture,
             scene_msaa_view,
             bloom_mips,
-            oit_accum_texture,
-            oit_accum_view,
-            oit_reveal_texture,
-            oit_reveal_view,
-            oit_accum_msaa_texture,
-            oit_accum_msaa_view,
-            oit_reveal_msaa_texture,
-            oit_reveal_msaa_view,
         }
     }
 
@@ -1247,14 +1195,7 @@ impl HdrPipeline {
         self._scene_msaa_texture = targets.scene_msaa_texture;
         self.scene_msaa_view = targets.scene_msaa_view;
         self.bloom_mips = targets.bloom_mips;
-        self._oit_accum_texture = targets.oit_accum_texture;
-        self.oit_accum_view = targets.oit_accum_view;
-        self._oit_reveal_texture = targets.oit_reveal_texture;
-        self.oit_reveal_view = targets.oit_reveal_view;
-        self._oit_accum_msaa_texture = targets.oit_accum_msaa_texture;
-        self.oit_accum_msaa_view = targets.oit_accum_msaa_view;
-        self._oit_reveal_msaa_texture = targets.oit_reveal_msaa_texture;
-        self.oit_reveal_msaa_view = targets.oit_reveal_msaa_view;
+        self.oit = None;
         self.width = width;
         self.height = height;
         self.sample_count = sample_count;
@@ -1289,56 +1230,79 @@ impl HdrPipeline {
         }
     }
 
-    /// The OIT accumulation attachment the transparent geometry pass renders into
-    /// (color attachment 0): the multisampled target under MSAA, the single-sample
-    /// one otherwise. Clear to transparent black before rendering.
-    pub fn oit_accum_view(&self) -> &wgpu::TextureView {
-        self.oit_accum_msaa_view
-            .as_ref()
-            .unwrap_or(&self.oit_accum_view)
-    }
-
-    /// The OIT revealage attachment the transparent geometry pass renders into (color
-    /// attachment 1): the multisampled target under MSAA, the single-sample one
-    /// otherwise. Clear to white (1.0) before rendering.
-    pub fn oit_reveal_view(&self) -> &wgpu::TextureView {
-        self.oit_reveal_msaa_view
-            .as_ref()
-            .unwrap_or(&self.oit_reveal_view)
-    }
-
-    /// MSAA resolve target for the OIT accumulation attachment (the single-sample
-    /// accum texture), or `None` when MSAA is disabled.
-    pub fn oit_accum_resolve_view(&self) -> Option<&wgpu::TextureView> {
-        self.oit_accum_msaa_view
-            .as_ref()
-            .map(|_| &self.oit_accum_view)
-    }
-
-    /// MSAA resolve target for the OIT revealage attachment (the single-sample reveal
-    /// texture), or `None` when MSAA is disabled.
-    pub fn oit_reveal_resolve_view(&self) -> Option<&wgpu::TextureView> {
-        self.oit_reveal_msaa_view
-            .as_ref()
-            .map(|_| &self.oit_reveal_view)
-    }
-
-    /// Composites the transparent OIT result over the opaque HDR scene. Run after
-    /// the transparent geometry pass and before [`resolve`](Self::resolve).
-    pub(crate) fn composite_oit(
-        &mut self,
-        encoder: &mut wgpu::CommandEncoder,
-        gpu: &mut crate::renderer::timings::GpuTimer,
-    ) {
-        let ctxt = Context::get();
-        // Built here rather than up front: a scene with nothing transparent never
-        // composites, and a driver takes hundreds of milliseconds over a new pipeline.
+    /// Makes the OIT targets and the composite pipeline, if they are not made yet:
+    /// before the transparent geometry pass. A scene with nothing transparent takes
+    /// neither their memory nor the hundreds of milliseconds a driver spends over a
+    /// new pipeline.
+    pub(crate) fn ensure_oit(&mut self) {
+        if self.oit.is_none() {
+            self.oit = Some(Self::create_oit(self.width, self.height, self.sample_count));
+        }
         if self.oit_composite_pipeline.is_none() {
             self.oit_composite_pipeline = Some(Self::create_oit_composite_pipeline(
                 &self.oit_layout,
                 self.sample_count,
             ));
         }
+    }
+
+    fn create_oit(width: u32, height: u32, sample_count: u32) -> OitTargets {
+        let ctxt = Context::get();
+        let make = |label: &str, format: wgpu::TextureFormat, samples: u32| {
+            let texture = ctxt.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: samples,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                // The MSAA attachments are only ever rendered into and resolved, never
+                // sampled, so they don't need TEXTURE_BINDING.
+                usage: if samples > 1 {
+                    wgpu::TextureUsages::RENDER_ATTACHMENT
+                } else {
+                    wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING
+                },
+                view_formats: &[],
+            });
+            texture.create_view(&wgpu::TextureViewDescriptor::default())
+        };
+        let msaa = sample_count > 1;
+        OitTargets {
+            accum: make("hdr_oit_accum", OIT_ACCUM_FORMAT, 1),
+            reveal: make("hdr_oit_reveal", OIT_REVEAL_FORMAT, 1),
+            accum_msaa: msaa.then(|| make("hdr_oit_accum_msaa", OIT_ACCUM_FORMAT, sample_count)),
+            reveal_msaa: msaa.then(|| make("hdr_oit_reveal_msaa", OIT_REVEAL_FORMAT, sample_count)),
+        }
+    }
+
+    /// The transparent geometry pass's color attachments, the accumulator and the
+    /// revealage, each with what it resolves into under MSAA. Clear the first to
+    /// transparent black and the second to white before rendering. `None` until
+    /// [`Self::ensure_oit`].
+    pub(crate) fn oit_attachments(&self) -> Option<[OitAttachment<'_>; 2]> {
+        let oit = self.oit.as_ref()?;
+        Some([
+            OitAttachment::of(&oit.accum, oit.accum_msaa.as_ref()),
+            OitAttachment::of(&oit.reveal, oit.reveal_msaa.as_ref()),
+        ])
+    }
+
+    /// Composites the transparent OIT result over the opaque HDR scene. Run after
+    /// the transparent geometry pass and before [`resolve`](Self::resolve).
+    pub(crate) fn composite_oit(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        gpu: &mut crate::renderer::timings::GpuTimer,
+    ) {
+        let ctxt = Context::get();
+        let (Some(oit), Some(pipeline)) = (&self.oit, &self.oit_composite_pipeline) else {
+            return;
+        };
         // Sample the single-sample (resolved, under MSAA) OIT targets.
         let bind_group = ctxt.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("hdr_oit_composite_bind_group"),
@@ -1346,11 +1310,11 @@ impl HdrPipeline {
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&self.oit_accum_view),
+                    resource: wgpu::BindingResource::TextureView(&oit.accum),
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&self.oit_reveal_view),
+                    resource: wgpu::BindingResource::TextureView(&oit.reveal),
                 },
             ],
         });
@@ -1375,7 +1339,7 @@ impl HdrPipeline {
             occlusion_query_set: None,
             multiview_mask: None,
         });
-        pass.set_pipeline(self.oit_composite_pipeline.as_ref().expect("built above"));
+        pass.set_pipeline(pipeline);
         pass.set_bind_group(0, &bind_group, &[]);
         pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
         pass.draw(0..4, 0..1);
@@ -1832,7 +1796,7 @@ mod tests {
     use glamx::Vec3;
 
     #[test]
-    fn only_something_transparent_compiles_the_oit_composite() {
+    fn only_something_transparent_makes_the_oit_targets() {
         on_gpu(32, 32, async |surface| {
             let composite_built = || {
                 crate::context::Context::take_built_pipelines()
@@ -1845,11 +1809,13 @@ mod tests {
             composite_built();
             surface.render_3d(&mut scene, &mut camera).await;
             assert!(!composite_built());
+            assert!(surface.window().hdr.oit.is_none());
             scene
                 .add_cube(1.0, 1.0, 1.0)
                 .set_color(Color::new(0.2, 0.4, 0.9, 0.5));
             surface.render_3d(&mut scene, &mut camera).await;
             assert!(composite_built());
+            assert!(surface.window().hdr.oit.is_some());
         });
     }
 
